@@ -1,4 +1,3 @@
-// ignore_for_file: avoid_print
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 class Post {
@@ -24,6 +23,8 @@ class Post {
   DateTime? timestamp;
   String? kayipEsyaSahibi;
   List<String>? videolar;
+  double? konumLat;
+  double? konumLng;
 
   Post({
     required this.aciklama,
@@ -52,7 +53,6 @@ class Post {
 
   static Post? fromMap(Map<String, dynamic> data, String snapId) {
     try {
-      print('🔍 LOG 25 [PostModel]: fromMap başladı. ID: $snapId');
 
       // documentId: önce veri içindeki alan, yoksa snapshot ID
       final String docId = _str(data, 'documentId') ?? snapId;
@@ -114,12 +114,10 @@ class Post {
       post.timestamp       = tarihDt;
       post.kayipEsyaSahibi = _str(data, 'kayipEsyaSahibi');
       post.videolar        = _strList(data['videolar']) ?? [];
-
-      print('🔍 LOG 27 [PostModel]: fromMap BAŞARILI. '
-          'paylasimTuru=$pTuru, resim sayısı=${gosterilecek.length}');
+      post.konumLat        = (data['konumLat'] as num?)?.toDouble();
+      post.konumLng        = (data['konumLng'] as num?)?.toDouble();
       return post;
     } catch (e, st) {
-      print('🚨 LOG 28 [PostModel]: Kritik fromMap hatası: $e\n$st');
       return null;
     }
   }

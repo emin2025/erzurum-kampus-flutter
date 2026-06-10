@@ -77,7 +77,6 @@ class _FullscreenVideoScreenState extends State<FullscreenVideoScreen> {
         setState(() {});
       }
     } catch (e) {
-      print("Video Yükleme Hatası: $e");
       if (mounted) {
         setState(() => _hasError = true);
       }

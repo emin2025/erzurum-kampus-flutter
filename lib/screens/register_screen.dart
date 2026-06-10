@@ -3,6 +3,7 @@ import 'package:erzurum_kampus/widgets/app_buttons.dart';
 import 'package:erzurum_kampus/widgets/app_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:onesignal_flutter/onesignal_flutter.dart';
 import 'login_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -193,34 +194,20 @@ class _RegisterScreenState extends State<RegisterScreen>
     }
 
     try {
-      // 1. V7 YENİLİĞİ: Artık kurucu metod yok, Singleton (instance) kullanıyoruz.
-      final googleSignIn = GoogleSignIn.instance;
-      
-      // 2. V7 YENİLİĞİ: İşlemlere başlamadan önce initialize() çağırmak artık zorunlu.
-      await googleSignIn.initialize();
-      
-      // Önceki oturumu temizle
-      await googleSignIn.signOut(); 
-      
-      // 3. V7 YENİLİĞİ: signIn() komutu tamamen kaldırıldı, yerine authenticate() geldi.
-      final GoogleSignInAccount? googleUser = await googleSignIn.authenticate();
-      
+      await GoogleSignIn.instance.initialize();
+
+      final GoogleSignInAccount? googleUser =
+          await GoogleSignIn.instance.authenticate();
+
       if (googleUser == null) {
-        return; // Kullanıcı pencereyi kapattı veya iptal etti
+        return;
       }
 
       setState(() => _isLoading = true);
 
-      // 4. Sadece kimlik bilgilerini al (idToken buradan gelir)
-      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
-      
-      // 5. V7 YENİLİĞİ: Firebase için Access Token artık otomatik gelmiyor.
-      // Sadece gerektiğinde yetki (scope) istemek için authorizationClient kullanıyoruz.
-      final clientAuth = await googleUser.authorizationClient?.authorizeScopes(['email', 'profile']);
+      final googleAuth = googleUser.authentication;
 
-      // 6. Topladığımız bu iki yeni token ile Firebase'e giriş yapıyoruz
       final AuthCredential credential = GoogleAuthProvider.credential(
-        accessToken: clientAuth?.accessToken,
         idToken: googleAuth.idToken,
       );
 
@@ -338,7 +325,6 @@ class _RegisterScreenState extends State<RegisterScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
         leading: const _BackButton(),
       ),
@@ -437,12 +423,7 @@ class _RegisterScreenState extends State<RegisterScreen>
                   SocialButton(
                     label: 'Google ile Devam Et',
                     onPressed: _handleGoogleRegister,
-                    iconWidget: Image.network(
-                      'https://upload.wikimedia.org/wikipedia/commons/c/c1/Google_%22G%22_logo.svg',
-                      height: 22,
-                      errorBuilder: (_, __, ___) =>
-                          const Icon(Icons.g_mobiledata, size: 22),
-                    ),
+                    iconWidget: const _GoogleIcon(),
                   ),
                   const SizedBox(height: 36),
                 ],
@@ -465,7 +446,7 @@ class _RegisterScreenState extends State<RegisterScreen>
           style: Theme.of(context)
               .textTheme
               .bodyLarge
-              ?.copyWith(color: AppColors.textSecondary),
+              ?.copyWith(color: context.kcSub),
         ),
       ],
     );
@@ -508,7 +489,7 @@ class _RegisterScreenState extends State<RegisterScreen>
   void _showContractDialog() {
     showDialog(
       context: context,
-      builder: (_) => const _ContractDialog(),
+      builder: (_) => const ContractDialog(),
     ).then((accepted) {
       if (accepted == true) {
         setState(() {
@@ -530,10 +511,10 @@ class _BackButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return IconButton(
-      icon: const Icon(
+      icon: Icon(
         Icons.arrow_back_ios_new_rounded,
         size: 20,
-        color: AppColors.textPrimary,
+        color: context.kcText,
       ),
       onPressed: () => Navigator.pop(context),
     );
@@ -580,8 +561,7 @@ class _ContractCheckbox extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w500,
-                  color:
-                      hasError ? AppColors.error : AppColors.textSecondary,
+                  color: hasError ? AppColors.error : context.kcSub,
                 ),
                 children: [
                   TextSpan(
@@ -606,18 +586,31 @@ class _ContractCheckbox extends StatelessWidget {
 }
 
 /// Sözleşme içeriğini gösteren tam ekran dialog.
-class _ContractDialog extends StatelessWidget {
-  const _ContractDialog();
+class ContractDialog extends StatelessWidget {
+  const ContractDialog();
 
   static const _contractText =
       'KULLANICI SÖZLEŞMESİ VE YASAL SORUMLULUK BEYANI\n\n'
       '1. Taraflar ve Amaç\n'
       'Bu uygulama, öğrencilerin iletişim kurmasını sağlayan bir platformdur. '
       'Uygulama yönetimi yalnızca yer sağlayıcı konumundadır.\n\n'
-      '2. Paylaşım Sorumluluğu\n'
-      'Kullanıcı, uygulama içerisinde oluşturduğu profil, paylaştığı gönderi, '
-      'yorum ve diğer tüm içeriklerin doğruluğundan bizzat sorumludur.\n\n'
-      '3. Yasal Beyan\n'
+      '2. Kabul Edilemez İçerik ve Sıfır Tolerans\n'
+      'Uygulamada aşağıdaki içeriklere ve davranışlara kesinlikle tolerans gösterilmez:\n'
+      '• Hakaret, tehdit, taciz veya zorbalık içeren paylaşımlar\n'
+      '• Müstehcen, şiddet veya nefret söylemi barındıran içerikler\n'
+      '• Spam, yanıltıcı bilgi veya dolandırıcılık amaçlı ilanlar\n'
+      '• Başkalarının kişisel bilgilerini izinsiz paylaşmak\n'
+      '• Telif hakkı ihlali veya sahte kimlikle işlem yapmak\n\n'
+      'Bu tür içerik bildirimleri 24 saat içinde değerlendirilir; '
+      'ihlal tespit edildiğinde içerik kaldırılır ve hesap askıya alınır.\n\n'
+      '3. İçerik Denetimi\n'
+      'Uygulama, kullanıcılara içerikleri şikayet etme ve diğer kullanıcıları '
+      'engelleme araçları sunar. Şikayet edilen içerikler ve kullanıcılar '
+      'uygulama ekibi tarafından incelenir.\n\n'
+      '4. Paylaşım Sorumluluğu\n'
+      'Kullanıcı, uygulama içerisinde oluşturduğu profil, paylaştığı gönderi '
+      've diğer tüm içeriklerin doğruluğundan bizzat sorumludur.\n\n'
+      '5. Yasal Beyan\n'
       'Kullanıcı;\n'
       '• Yaptığı paylaşımların Türkiye Cumhuriyeti yasalarına aykırı olmayacağını,\n'
       '• Kişileri veya kurumları hedef alan, hakaret içeren veya suç teşkil eden '
@@ -627,14 +620,13 @@ class _ContractDialog extends StatelessWidget {
       '• Olası bir yasal süreçte uygulama yönetiminin kullanıcının IP adresini ve '
       'kayıt bilgilerini yetkili mercilerle paylaşacağını\n'
       'peşinen kabul ve beyan eder.\n\n'
-      '4. Yaptırım\n'
-      'Kurallara uymayan kullanıcıların hesapları süresiz olarak kapatılıp yasal '
-      'süreçlere tabi tutulacaktır.';
+      '6. Yaptırım\n'
+      'Kurallara uymayan kullanıcıların hesapları uyarı yapılmaksızın süresiz '
+      'olarak kapatılıp yasal süreçlere tabi tutulacaktır.';
 
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
       child: Padding(
@@ -668,7 +660,7 @@ class _ContractDialog extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 20),
-            const Divider(color: AppColors.border),
+            Divider(color: context.kcBord),
             const SizedBox(height: 16),
 
             // İçerik
@@ -681,7 +673,7 @@ class _ContractDialog extends StatelessWidget {
                   _contractText,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         height: 1.65,
-                        color: AppColors.textPrimary,
+                        color: context.kcText,
                       ),
                 ),
               ),
@@ -720,5 +712,22 @@ class _ContractDialog extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+class _GoogleIcon extends StatelessWidget {
+  const _GoogleIcon();
+
+  static const String _svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+</svg>''';
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.string(_svg, width: 22, height: 22);
   }
 }

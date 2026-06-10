@@ -37,10 +37,9 @@ class PostUploadService {
     required List<File> videoFiles,
     required List<File> thumbnailFiles,
     required Function(double) onProgress,
+    double? konumLat,
+    double? konumLng,
   }) async {
-    print('🔍 LOG 1 [UploadService]: Yükleme başlatıldı. '
-        'Resim: ${imageFiles.length}, Video: ${videoFiles.length}');
-
     // Her ilan için benzersiz bir klasör oluşturuyoruz.
     // Böylece eş zamanlı yüklemelerde dosyalar birbirinin üzerine yazmaz.
     final folder = '${_uid}_${_uuid.v4()}';
@@ -58,7 +57,6 @@ class PostUploadService {
     final List<String> yuklenenResimler = [];
     for (int i = 0; i < imageFiles.length; i++) {
       final ref = _storage.ref('post_images/$folder/${_uuid.v4()}_$i.jpg');
-      print('🔍 LOG 2 [UploadService]: Resim yükleniyor → ${ref.fullPath}');
       final task = ref.putFile(
         imageFiles[i],
         SettableMetadata(contentType: 'image/jpeg'),
@@ -66,7 +64,6 @@ class PostUploadService {
       final snap = await task;
       final url  = await snap.ref.getDownloadURL();
       yuklenenResimler.add(url);
-      print('🔍 LOG 3 [UploadService]: Resim yüklendi → $url');
       _tick();
     }
 
@@ -74,7 +71,6 @@ class PostUploadService {
     final List<String> yuklenenVideolar = [];
     for (int i = 0; i < videoFiles.length; i++) {
       final ref = _storage.ref('post_videos/$folder/${_uuid.v4()}_$i.mp4');
-      print('🔍 LOG 4 [UploadService]: Video yükleniyor → ${ref.fullPath}');
       final task = ref.putFile(
         videoFiles[i],
         SettableMetadata(contentType: 'video/mp4'),
@@ -89,7 +85,6 @@ class PostUploadService {
     final List<String> yuklenenThumbnails = [];
     for (int i = 0; i < thumbnailFiles.length; i++) {
       final ref = _storage.ref('post_thumbnails/$folder/${_uuid.v4()}_$i.jpg');
-      print('🔍 LOG 5 [UploadService]: Thumbnail yükleniyor → ${ref.fullPath}');
       final task = ref.putFile(
         thumbnailFiles[i],
         SettableMetadata(contentType: 'image/jpeg'),
@@ -99,9 +94,6 @@ class PostUploadService {
       yuklenenThumbnails.add(url);
       _tick();
     }
-
-    print('🔍 LOG 6 [UploadService]: Tüm medyalar yüklendi. '
-        'Resim URL sayısı: ${yuklenenResimler.length}. Firestore\'a yazılıyor...');
 
     // ── 4. FIRESTORE'A KAYDET ─────────────────────────────────────────────
     // Önce ref alıyoruz ki ID'yi önceden bilip hem belgeye hem data'ya yazabilelim.
@@ -116,6 +108,8 @@ class PostUploadService {
       'kategori':        kategori,
       'altKategori':     altKategori,
       'konum':           konum,
+      if (konumLat != null) 'konumLat': konumLat,
+      if (konumLng != null) 'konumLng': konumLng,
       'fiyat':           fiyat,
       'aciklama':        aciklama,
       'esyaDurumu':      esyaDurumu,
@@ -123,12 +117,11 @@ class PostUploadService {
       'universite':      universite,
       'etiketler':       etiketler,
       'kayipEsyaSahibi': kayipEsyaSahibi,
-      'resimler':        yuklenenResimler,   // ← Artık dolu geliyor
+      'resimler':        yuklenenResimler,
       'videolar':        yuklenenVideolar,
       'video_resim':     yuklenenThumbnails,
     });
 
-    print('🔍 LOG 7 [UploadService]: Firestore\'a yazıldı. ID: $docId');
     return docId; // ← NewPostScreen bu ID'yi alıp bildirime iletecek
   }
 
@@ -147,19 +140,32 @@ class PostUploadService {
     required List<File> videoFiles,
     required List<File> thumbnailFiles,
     void Function(double progress)? onProgress,
+    double? konumLat,
+    double? konumLng,
+    List<String>? existingImageUrls,
+    List<String>? existingVideoUrls,
+    List<String>? existingThumbUrls,
   }) async {
-    // Eski medyaları sil
+    // Firestore'dan eski URL listelerini al; kullanıcının sildiği dosyaları Storage'dan sil
     final snap = await _db.collection('Posts').doc(postId).get();
     if (snap.exists) {
-      _deleteOldMedia(snap, 'resimler');
-      _deleteOldMedia(snap, 'videolar');
-      _deleteOldMedia(snap, 'video_resim');
+      final keptImgs   = existingImageUrls ?? <String>[];
+      final keptVids   = existingVideoUrls ?? <String>[];
+      final keptThumbs = existingThumbUrls ?? <String>[];
+
+      final oldImgs   = List<String>.from((snap.data()?['resimler']    as List?) ?? []);
+      final oldVids   = List<String>.from((snap.data()?['videolar']    as List?) ?? []);
+      final oldThumbs = List<String>.from((snap.data()?['video_resim'] as List?) ?? []);
+
+      for (final url in oldImgs)   { if (!keptImgs.contains(url))   _deleteUrl(url); }
+      for (final url in oldVids)   { if (!keptVids.contains(url))   _deleteUrl(url); }
+      for (final url in oldThumbs) { if (!keptThumbs.contains(url)) _deleteUrl(url); }
     }
 
     final folder = '${_uid}_${_uuid.v4()}';
-    final imgs   = <String>[];
-    final vids   = <String>[];
-    final thumbs = <String>[];
+    final newImgs   = <String>[];
+    final newVids   = <String>[];
+    final newThumbs = <String>[];
 
     final int total = imageFiles.length + videoFiles.length + thumbnailFiles.length;
     int done = 0;
@@ -168,32 +174,39 @@ class PostUploadService {
     for (final f in imageFiles) {
       final ref = _storage.ref('post_images/$folder/${_uuid.v4()}.jpg');
       await ref.putFile(f, SettableMetadata(contentType: 'image/jpeg'));
-      imgs.add(await ref.getDownloadURL());
+      newImgs.add(await ref.getDownloadURL());
       tick();
     }
     for (final f in videoFiles) {
       final ref = _storage.ref('post_videos/$folder/${_uuid.v4()}.mp4');
       await ref.putFile(f, SettableMetadata(contentType: 'video/mp4'));
-      vids.add(await ref.getDownloadURL());
+      newVids.add(await ref.getDownloadURL());
       tick();
     }
     for (final f in thumbnailFiles) {
       final ref = _storage.ref('post_thumbnails/$folder/${_uuid.v4()}_thumb.jpg');
       await ref.putFile(f, SettableMetadata(contentType: 'image/jpeg'));
-      thumbs.add(await ref.getDownloadURL());
+      newThumbs.add(await ref.getDownloadURL());
       tick();
     }
 
+    // Korunan mevcut URL'ler + yeni yüklenen URL'ler birleştirilir
+    final finalImgs   = [...?existingImageUrls, ...newImgs];
+    final finalVids   = [...?existingVideoUrls, ...newVids];
+    final finalThumbs = [...?existingThumbUrls, ...newThumbs];
+
     await _db.collection('Posts').doc(postId).update({
       'konum':       konum,
+      if (konumLat != null) 'konumLat': konumLat,
+      if (konumLng != null) 'konumLng': konumLng,
       'fiyat':       fiyat,
       'aciklama':    aciklama,
       'kategori':    kategori,
       'altKategori': altKategori,
       'tarih':       FieldValue.serverTimestamp(),
-      'resimler':    imgs,
-      'videolar':    vids,
-      'video_resim': thumbs,
+      'resimler':    finalImgs,
+      'videolar':    finalVids,
+      'video_resim': finalThumbs,
     });
   }
 
@@ -210,13 +223,115 @@ class PostUploadService {
   //  YARDIMCI — Eski medya URL'lerini Storage'dan sil
   // ══════════════════════════════════════════════════════════════════════════
 
-  void _deleteOldMedia(DocumentSnapshot snap, String field) {
-    final urls = snap.get(field) as List?;
-    if (urls == null) return;
-    for (final url in urls) {
+  // ══════════════════════════════════════════════════════════════════════════
+  //  KAYIP EŞYA — Admin hesabından ilanı mesaj olarak gönder
+  // ══════════════════════════════════════════════════════════════════════════
+
+  static const _adminUid = 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
+
+  Future<void> sendKayipEsyaAdminMessage({
+    required String postOwnerId,
+    required String postId,
+    required String? firstImageUrl,
+    required String aciklama,
+    String? kayipEsyaSahibiAdi,
+  }) async {
+    if (postOwnerId.isEmpty || postId.isEmpty) return;
+
+    // 1. Poster'a düz teşekkür mesajı (text tipinde — normal balon olarak görünür)
+    const posterMsg =
+        '🙏 Kayıp eşya ilanını paylaştığın için teşekkürler! Umarız eşya sahibine bir an önce ulaşır.';
+    await _sendAdminChatMessage(
+      toUserId: postOwnerId,
+      message: posterMsg,
+      postId: postId,
+      resimUrl: firstImageUrl,
+      aciklama: aciklama,
+      messageType: 'text',
+    );
+
+    // 2. Kaybeden kişiyi isimle ara — bulunursa özel kayipEsyaAdmin kartı gönder
+    if (kayipEsyaSahibiAdi != null && kayipEsyaSahibiAdi.trim().isNotEmpty) {
       try {
-        _storage.refFromURL(url.toString()).delete();
+        final snap = await _db
+            .collection('users')
+            .where('tamAd', isEqualTo: kayipEsyaSahibiAdi.trim())
+            .limit(1)
+            .get();
+        if (snap.docs.isNotEmpty) {
+          final kaybedanUid = snap.docs.first.id;
+          if (kaybedanUid != postOwnerId) {
+            const kaybedanMsg =
+                '📢 Adına kayıp eşya ilanı yayımlandı! Biri senin eşyanı bulmuş olabilir, hemen ilana göz at.';
+            await _sendAdminChatMessage(
+              toUserId: kaybedanUid,
+              message: kaybedanMsg,
+              postId: postId,
+              resimUrl: firstImageUrl,
+              aciklama: aciklama,
+              messageType: 'kayipEsyaAdmin',
+            );
+          }
+        }
       } catch (_) {}
     }
+  }
+
+  Future<void> _sendAdminChatMessage({
+    required String toUserId,
+    required String message,
+    required String postId,
+    String? resimUrl,
+    String? aciklama,
+    String messageType = 'kayipEsyaAdmin',
+  }) async {
+    final chatId = toUserId.compareTo(_adminUid) < 0
+        ? '${toUserId}_$_adminUid'
+        : '${_adminUid}_$toUserId';
+
+    final ts     = DateTime.now().millisecondsSinceEpoch;
+    final msgRef =
+        _db.collection('chats').doc(chatId).collection('messages').doc();
+
+    await msgRef.set({
+      'senderId'   : _adminUid,
+      'receiverId' : toUserId,
+      'message'    : message,
+      'messageType': messageType,
+      'postId'     : postId,
+      'resimUrl'   : resimUrl,
+      'aciklama'   : aciklama ?? '',
+      'timestamp'  : ts,
+      'seen'       : false,
+      'messageId'  : msgRef.id,
+      'deletedFor' : <String>[],
+    });
+
+    final batch = _db.batch();
+    batch.set(
+      _db.collection('users').doc(_adminUid).collection('inbox').doc(toUserId),
+      {
+        'otherUserId': toUserId,
+        'lastMessage': message,
+        'timestamp'  : ts,
+        'seen'       : true,
+      },
+      SetOptions(merge: true),
+    );
+    batch.set(
+      _db.collection('users').doc(toUserId).collection('inbox').doc(_adminUid),
+      {
+        'otherUserId': _adminUid,
+        'lastMessage': message,
+        'timestamp'  : ts,
+        'seen'       : false,
+      },
+      SetOptions(merge: true),
+    );
+    await batch.commit();
+  }
+
+  void _deleteUrl(String url) {
+    try { _storage.refFromURL(url).delete(); } catch (_) {}
   }
 }

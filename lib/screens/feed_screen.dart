@@ -1,4 +1,3 @@
-// ignore_for_file: avoid_print
 
 import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -10,16 +9,17 @@ import 'package:erzurum_kampus/screens/Post.dart';
 import 'package:erzurum_kampus/screens/PostCard.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/screens/login_screen.dart';
+import 'package:erzurum_kampus/screens/notes/NoteFeedScreen.dart';
 import 'package:erzurum_kampus/screens/options_side_menu.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/ad_banner_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-// ── Firebase Importları Aktif Edildi ───────────────────────────────────────
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-// import 'package:permission_handler/permission_handler.dart'; // Gerekirse sonra açılır
-// ─────────────────────────────────────────────────────────────────────────────
+import 'package:onesignal_flutter/onesignal_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class FeedScreen extends StatefulWidget {
   const FeedScreen({super.key});
@@ -36,6 +36,9 @@ class _FeedScreenState extends State<FeedScreen> {
 
   StreamSubscription<QuerySnapshot>? _postSubscription;
   StreamSubscription<QuerySnapshot>? _mesajSubscription;
+  StreamSubscription<QuerySnapshot>? _blockedSubscription;
+
+  Set<String> _engellenenler = {};
 
   // ── State ─────────────────────────────────────────────────────────────────
 
@@ -58,6 +61,7 @@ class _FeedScreenState extends State<FeedScreen> {
     _TabDef(label: 'İkinci El',  paylasimTuru: 'İkinci El Eşya'),
     _TabDef(label: 'Kayıp Eşya', paylasimTuru: 'Kayıp Eşya'),
     _TabDef(label: 'Bağış',      paylasimTuru: 'Bağış'),
+    _TabDef(label: 'Notlar',     paylasimTuru: 'Notlar'),
   ];
 
   @override
@@ -67,6 +71,50 @@ class _FeedScreenState extends State<FeedScreen> {
     _getData();
     _kontrolMesajlar();
     _kendiProfilimiGetir();
+    _bildirimIzniKontrol();
+    _engellenenDinle();
+  }
+
+  Future<void> _bildirimIzniKontrol() async {
+    await Future.delayed(const Duration(seconds: 5));
+    if (!mounted) return;
+
+    final izinVar = OneSignal.Notifications.permission;
+    if (izinVar) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final sonGosterim = prefs.getInt('bildirim_banner_son') ?? 0;
+    final simdikiZaman = DateTime.now().millisecondsSinceEpoch;
+
+    if (simdikiZaman - sonGosterim < const Duration(days: 3).inMilliseconds) return;
+    await prefs.setInt('bildirim_banner_son', simdikiZaman);
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Row(
+          children: [
+            Icon(Icons.notifications_off_outlined, color: Colors.white, size: 20),
+            SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Kayıp eşya ve mesaj bildirimlerini almak için izin verin',
+                style: TextStyle(fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+        action: SnackBarAction(
+          label: 'İzin Ver',
+          textColor: Colors.amber,
+          onPressed: () => OneSignal.Notifications.requestPermission(true),
+        ),
+        duration: const Duration(seconds: 8),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.all(16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
   }
 
   @override
@@ -80,12 +128,9 @@ class _FeedScreenState extends State<FeedScreen> {
     _auth.authStateChanges().listen((User? user) {
       if (user == null && mounted) {
         _durdurDinleyiciler();
-        // TODO: Login ekranı hazır olunca burayı açarsın
-        // Navigator.pushAndRemoveUntil(
-        //   context,
-        //   MaterialPageRoute(builder: (_) => const LoginScreen()),
-        //   (_) => false,
-        // );
+        _engellenenler = {};
+      } else if (user != null && mounted) {
+        _engellenenDinle();
       }
     });
   }
@@ -96,7 +141,6 @@ class _FeedScreenState extends State<FeedScreen> {
   void _getData() {
     _refreshStartMs = DateTime.now().millisecondsSinceEpoch;
     setState(() => _isLoading = true);
-    print('[FeedScreen] getData() başladı - Firestore dinleniyor');
 
     _postSubscription?.cancel();
     
@@ -109,7 +153,6 @@ class _FeedScreenState extends State<FeedScreen> {
         .snapshots()
         .listen(
       (snapshot) {
-        print('[FeedScreen] Firestoredan ${snapshot.docs.length} post geldi');
         _tumSonuclar.clear();
         
         for (final doc in snapshot.docs) {
@@ -124,7 +167,6 @@ class _FeedScreenState extends State<FeedScreen> {
         _gosterAktifTab();
       },
       onError: (Object e) {
-        print('[FeedScreen] postListener HATA: $e');
         _stopRefresh();
       },
     );
@@ -147,7 +189,6 @@ class _FeedScreenState extends State<FeedScreen> {
         return tsB.compareTo(tsA);
       });
 
-    print('[FeedScreen] tab=$_paylasimTuru → ${filtrelenmis.length} post ekrana basılacak');
 
     if (!mounted) return;
     setState(() {
@@ -165,6 +206,7 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   bool _filtreyiGecti(Post post) {
+    if (post.userId != null && _engellenenler.contains(post.userId)) return false;
     final f = _aktifFiltre;
     if (f.universite != null) {
       final uni = post.universite;
@@ -243,6 +285,15 @@ class _FeedScreenState extends State<FeedScreen> {
     }
   }
   void _onTabChanged(int index) {
+    // Notlar sekmesi: ayrı sayfaya yönlendir, tabIndex değişmez
+    if (index == 3) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const NoteFeedScreen()),
+      );
+      return;
+    }
+
     if (_tabIndex == index) {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(0,
@@ -250,7 +301,7 @@ class _FeedScreenState extends State<FeedScreen> {
       }
       return;
     }
-    
+
     // ÖNCE sekmeyi değiştirip arayüzü güncelliyoruz
     setState(() {
       _tabIndex = index;
@@ -293,6 +344,25 @@ class _FeedScreenState extends State<FeedScreen> {
   void _durdurDinleyiciler() {
     _postSubscription?.cancel();
     _mesajSubscription?.cancel();
+    _blockedSubscription?.cancel();
+  }
+
+  void _engellenenDinle() {
+    final uid = _userId;
+    if (uid.isEmpty) return;
+    _blockedSubscription?.cancel();
+    _blockedSubscription = _db
+        .collection('users')
+        .doc(uid)
+        .collection('blockedUsers')
+        .snapshots()
+        .listen((snap) {
+      final yeni = snap.docs.map((d) => d.id).toSet();
+      if (yeni != _engellenenler) {
+        _engellenenler = yeni;
+        _gosterAktifTab();
+      }
+    });
   }
 
   void _guestUyari() {
@@ -326,7 +396,6 @@ class _FeedScreenState extends State<FeedScreen> {
         }
       },
       child: Scaffold(
-        backgroundColor: AppColors.background,
         body: SafeArea(
           child: Column(
             children: [
@@ -404,16 +473,29 @@ class _FeedScreenState extends State<FeedScreen> {
                               controller: _scrollController,
                               physics: const AlwaysScrollableScrollPhysics(),
                               padding: const EdgeInsets.fromLTRB(0, 0, 0, 120),
-                              itemCount: _postListesi.length,
+                              cacheExtent: 1200,
+                              addRepaintBoundaries: false,
+                              itemCount: _postListesi.length +
+                                  (_postListesi.length ~/ 3),
                               itemBuilder: (_, i) {
-                                final post = _postListesi[i];
-                                return PostCard(
-                                  key: ValueKey(post.documentId),
-                                  post: post,
-                                  onTap: () {},
-                                  onMessage: () {},
-                                  onBookmark: () {}, 
-                                  currentUserId: _userId, // ID eklendi
+                                if ((i + 1) % 4 == 0) {
+                                  return Padding(
+                                    key: ValueKey('ad_feed_$i'),
+                                    padding: const EdgeInsets.symmetric(vertical: 4),
+                                    child: const AdBannerWidget(),
+                                  );
+                                }
+                                final postIndex = i - (i ~/ 4);
+                                final post = _postListesi[postIndex];
+                                return RepaintBoundary(
+                                  child: PostCard(
+                                    key: ValueKey(post.documentId),
+                                    post: post,
+                                    onTap: () {},
+                                    onMessage: () {},
+                                    onBookmark: () {},
+                                    currentUserId: _userId,
+                                  ),
                                 );
                               },
                             ),
@@ -424,6 +506,9 @@ class _FeedScreenState extends State<FeedScreen> {
         ),
         floatingActionButton: _buildFabs(),
         floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
+        bottomNavigationBar: const SafeArea(
+          child: AdBannerWidget(),
+        ),
       ),
     );
   }
@@ -582,11 +667,11 @@ class _ToolbarButton extends StatelessWidget {
       width: 40,
       height: 40,
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: context.kcSurf,
         borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: AppColors.shadowSoft,
+            color: context.kcShadow,
             blurRadius: 6,
             offset: const Offset(0, 2),
           ),
@@ -594,7 +679,7 @@ class _ToolbarButton extends StatelessWidget {
       ),
       child: IconButton(
         padding: EdgeInsets.zero,
-        icon: Icon(icon, size: 20, color: AppColors.textPrimary),
+        icon: Icon(icon, size: 20, color: context.kcText),
         onPressed: onPressed,
       ),
     );
@@ -609,7 +694,9 @@ class _ProfileAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (imageUrl != null && imageUrl!.startsWith('http')) {
       return CachedNetworkImage(
-        imageUrl: imageUrl!,
+        imageUrl      : imageUrl!,
+        memCacheWidth : 80,
+        memCacheHeight: 80,
         imageBuilder: (context, imageProvider) => Container(
           width: 40,
           height: 40,
@@ -694,12 +781,12 @@ class _FeedTabBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 48,
-      margin: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      height: 44,
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       decoration: BoxDecoration(
-        color: AppColors.surfaceSecondary,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border),
+        color: context.kcSurf2,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.kcBord),
       ),
       child: Row(
         children: List.generate(tabs.length, (i) {
@@ -709,10 +796,10 @@ class _FeedTabBar extends StatelessWidget {
               onTap: () => onTabSelected(i),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 220),
-                margin: const EdgeInsets.all(4),
+                margin: const EdgeInsets.all(3),
                 decoration: BoxDecoration(
                   color: selected ? AppColors.accent : Colors.transparent,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(9),
                   boxShadow: selected
                       ? [
                           BoxShadow(
@@ -727,11 +814,12 @@ class _FeedTabBar extends StatelessWidget {
                 child: Text(
                   tabs[i].label,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
-                    color:
-                        selected ? Colors.white : AppColors.textSecondary,
+                    color: selected ? Colors.white : context.kcSub,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),

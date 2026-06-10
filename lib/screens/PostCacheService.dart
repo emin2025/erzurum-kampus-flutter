@@ -1,4 +1,3 @@
-// ignore_for_file: avoid_print
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -182,7 +181,6 @@ class PostCacheService {
       if (videolar == null || videolar.isEmpty) return [];
       return videolar.map((e) => e.toString()).toList();
     } catch (e) {
-      print('[PostCacheService] getVideoUrls HATA: $e');
       return [];
     }
   }

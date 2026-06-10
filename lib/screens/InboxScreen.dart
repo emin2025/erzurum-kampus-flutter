@@ -1,4 +1,3 @@
-// ignore_for_file: avoid_print
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -9,6 +8,8 @@ import 'package:intl/intl.dart';
 // Kendi yollarını kontrol et
 import 'ChatScreen.dart';
 import '../theme/app_colors.dart';
+
+const _kAdminUid = 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
 
 class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key});
@@ -38,12 +39,10 @@ class _InboxScreenState extends State<InboxScreen> {
     }
 
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Mesajlarım', style: TextStyle(fontWeight: FontWeight.bold)),
         centerTitle: true,
         elevation: 0,
-        backgroundColor: AppColors.background,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded),
           onPressed: () => Navigator.pop(context),
@@ -69,9 +68,10 @@ class _InboxScreenState extends State<InboxScreen> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.mail_outline_rounded, size: 80, color: Colors.grey[300]),
+                  Icon(Icons.mail_outline_rounded, size: 80, color: context.kcMuted),
                   const SizedBox(height: 16),
-                  const Text("Henüz hiç mesajın yok.", style: TextStyle(color: Colors.grey, fontSize: 16)),
+                  Text("Henüz hiç mesajın yok.",
+                      style: TextStyle(color: context.kcSub, fontSize: 16)),
                 ],
               ),
             );
@@ -80,7 +80,7 @@ class _InboxScreenState extends State<InboxScreen> {
           return ListView.separated(
             padding: const EdgeInsets.symmetric(vertical: 8),
             itemCount: docs.length,
-            separatorBuilder: (context, index) => const Divider(height: 1, indent: 80, color: AppColors.border),
+            separatorBuilder: (ctx, _) => Divider(height: 1, indent: 80, color: ctx.kcBord),
             itemBuilder: (context, index) {
               final data = docs[index].data() as Map<String, dynamic>;
               return _InboxTile(
@@ -130,7 +130,6 @@ class _InboxScreenState extends State<InboxScreen> {
         }
       }
     } catch (e) {
-      print('Sohbet silme hatası: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Sohbet temizlenirken bir hata oluştu.')),
@@ -191,7 +190,6 @@ class _InboxTileState extends State<_InboxTile> {
         } catch (_) {}
       }
     } catch (e) {
-      print("Kullanıcı bilgisi çekilemedi: $e");
     }
   }
 
@@ -287,19 +285,30 @@ class _InboxTileState extends State<_InboxTile> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        _name,
-                        style: TextStyle(
-                          fontSize: 16,
-                          color: AppColors.textPrimary,
-                          fontWeight: seen ? FontWeight.w600 : FontWeight.w800,
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _name,
+                            style: TextStyle(
+                              fontSize  : 16,
+                              color     : context.kcText,
+                              fontWeight: seen ? FontWeight.w600 : FontWeight.w800,
+                            ),
+                          ),
+                          if (otherId == _kAdminUid)
+                            const Padding(
+                              padding: EdgeInsets.only(left: 4),
+                              child: Icon(Icons.verified_rounded,
+                                  color: Color(0xFF1D9BF0), size: 16),
+                            ),
+                        ],
                       ),
                       Text(
                         timeStr,
                         style: TextStyle(
-                          fontSize: 12,
-                          color: seen ? Colors.grey : AppColors.textPrimary,
+                          fontSize  : 12,
+                          color     : seen ? context.kcMuted : context.kcText,
                           fontWeight: seen ? FontWeight.normal : FontWeight.bold,
                         ),
                       ),
@@ -315,7 +324,7 @@ class _InboxTileState extends State<_InboxTile> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 14,
-                            color: seen ? Colors.grey[600] : AppColors.textPrimary,
+                            color: seen ? context.kcSub : context.kcText,
                             fontWeight: seen ? FontWeight.normal : FontWeight.bold,
                           ),
                         ),

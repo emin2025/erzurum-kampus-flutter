@@ -1,6 +1,6 @@
-// ignore_for_file: avoid_print
 import 'dart:ui';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/FullscreenVideoScreen.dart';
 import 'package:erzurum_kampus/screens/ImageDetailScreen.dart';
@@ -8,6 +8,7 @@ import 'package:erzurum_kampus/screens/ImageSlider.dart';
 import 'package:erzurum_kampus/screens/OfferBottomSheet.dart';
 import 'package:erzurum_kampus/screens/Post.dart';
 import 'package:erzurum_kampus/screens/PostCacheService.dart';
+import 'package:erzurum_kampus/screens/MapViewScreen.dart';
 import 'package:erzurum_kampus/screens/PostOptionsBottomSheet.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/screens/VideoPagerState.dart';
@@ -75,7 +76,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
   final ScrollController _scroll = ScrollController();
 
   // ── Getters ───────────────────────────────────────────────────────────────
-  String? get _uid  => widget.currentUserId;
+  String? get _uid => widget.currentUserId ?? FirebaseAuth.instance.currentUser?.uid;
 
   /// PostCard ile aynı mantık:
   /// _uid null ise ziyaretçi → kendi ilanı sayılmaz.
@@ -136,7 +137,6 @@ class _PostDetailScreenState extends State<PostDetailScreen>
   // ══════════════════════════════════════════════════════════════════════════
 
   Future<void> _loadFromFirestore() async {
-    print('🔍 LOG 17 [DetailScreen]: Açıldı. ID: "${widget.postId}"');
     try {
       if (widget.postId == null || widget.postId!.trim().isEmpty) {
         if (mounted) setState(() { _isLoading = false; _loadError = 'Geçersiz İlan ID.'; });
@@ -165,7 +165,6 @@ class _PostDetailScreenState extends State<PostDetailScreen>
         _afterLoad();
       }
     } catch (e) {
-      print('🚨 LOG 24 [DetailScreen]: $e');
       if (mounted) setState(() { _isLoading = false; _loadError = 'Bağlantı hatası oluştu.'; });
     }
   }
@@ -406,6 +405,8 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                     children: [
                       _buildPriceStrip(post, showFiyat),
                       _buildOwnerCard(post),
+                      if (post.paylasimTuru == 'Kayıp Eşya')
+                        _buildKayipBanner(),
                       _buildDescriptionCard(post),
                       if (post.konum != null && post.konum!.isNotEmpty)
                         _buildLocationCard(post),
@@ -420,6 +421,12 @@ class _PostDetailScreenState extends State<PostDetailScreen>
             ),
           ],
         ),
+        if (post.konumLat != null && post.konumLng != null)
+          Positioned(
+            right: 20,
+            bottom: MediaQuery.of(context).padding.bottom + 88,
+            child: _buildMapFAB(post),
+          ),
         Positioned(
           bottom: 0, left: 0, right: 0,
           child: _buildStickyBar(post, showFiyat),
@@ -762,99 +769,358 @@ class _PostDetailScreenState extends State<PostDetailScreen>
     );
   }
 
-  // ── Açıklama kartı ────────────────────────────────────────────────────────
-  Widget _buildDescriptionCard(Post post) {
-    final aciklama    = post.aciklama ?? '';
-    final needsExpand = aciklama.length > 120;
-
-    return _sectionCard(
+  // ── Kayıp Eşya özel banner ────────────────────────────────────────────────
+  Widget _buildKayipBanner() {
+    return Container(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          RichText(
-            maxLines: _expanded ? null : 4,
-            overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-            text: TextSpan(children: [
-              if (_userFirstName.isNotEmpty)
-                TextSpan(
-                  text: '$_userFirstName ',
-                  style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: _kNavy),
-                ),
-              TextSpan(
-                text: aciklama,
-                style: const TextStyle(
-                    fontSize: 14, color: _kSlate, height: 1.6),
-              ),
-            ]),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFFFFF8E1), Color(0xFFFFF0C0)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.warning.withOpacity(0.35), width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.warning.withOpacity(0.12),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
           ),
-          if (needsExpand) ...[
-            const SizedBox(height: 8),
-            GestureDetector(
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Row(
-                children: [
-                  Text(
-                    _expanded ? 'Daha az göster' : 'Devamını gör',
-                    style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.accent),
-                  ),
-                  Icon(
-                    _expanded
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: 18, color: AppColors.accent),
-                ],
-              ),
-            ),
-          ],
         ],
       ),
-    );
-  }
-
-  // ── Konum kartı ───────────────────────────────────────────────────────────
-  Widget _buildLocationCard(Post post) {
-    return _sectionCard(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: Row(
         children: [
           Container(
-            width: 40, height: 40,
+            width: 46, height: 46,
             decoration: BoxDecoration(
-                color: AppColors.errorSoft,
-                borderRadius: BorderRadius.circular(12)),
-            child: const Icon(Icons.location_on_rounded,
-                color: AppColors.error, size: 20),
+              color: AppColors.warning.withOpacity(0.18),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Icon(Icons.search_rounded,
+                color: AppColors.warning, size: 26),
           ),
           const SizedBox(width: 14),
-          Expanded(
+          const Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Konum',
+                Text('Kayıp Eşya İlanı',
                     style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: _kSlate,
-                        letterSpacing: 0.4)),
-                const SizedBox(height: 2),
-                Text(post.konum!,
-                    style: const TextStyle(
                         fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: _kNavy)),
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF7A4F00))),
+                SizedBox(height: 4),
+                Text(
+                  'Bu eşyayı gördüyseniz lütfen ilan sahibiyle iletişime geçin.',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF9A6F00),
+                      height: 1.45),
+                ),
               ],
             ),
           ),
         ],
       ),
     );
+  }
+
+  // ── Açıklama kartı ────────────────────────────────────────────────────────
+  Widget _buildDescriptionCard(Post post) {
+    final aciklama    = post.aciklama ?? '';
+    final needsExpand = aciklama.length > 200;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      decoration: _cardDecoration(),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Bölüm başlığı
+            Row(
+              children: [
+                Container(
+                  width: 34, height: 34,
+                  decoration: BoxDecoration(
+                    color: AppColors.accentSoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.description_outlined,
+                      size: 16, color: AppColors.accent),
+                ),
+                const SizedBox(width: 10),
+                const Text('Açıklama',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: _kNavy,
+                        letterSpacing: 0.3)),
+              ],
+            ),
+            const SizedBox(height: 14),
+            // Sabit minimum yükseklikli açıklama alanı
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 120),
+              child: aciklama.isEmpty
+                  ? const Center(
+                      child: Text('Açıklama girilmemiş.',
+                          style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textMuted,
+                              fontStyle: FontStyle.italic)),
+                    )
+                  : RichText(
+                      maxLines: _expanded ? null : 5,
+                      overflow:
+                          _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+                      text: TextSpan(children: [
+                        if (_userFirstName.isNotEmpty)
+                          TextSpan(
+                            text: '$_userFirstName  ',
+                            style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: _kNavy),
+                          ),
+                        TextSpan(
+                          text: aciklama,
+                          style: const TextStyle(
+                              fontSize: 14, color: _kSlate, height: 1.65),
+                        ),
+                      ]),
+                    ),
+            ),
+            if (needsExpand) ...[
+              const SizedBox(height: 12),
+              GestureDetector(
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.accentSoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _expanded ? 'Daha az göster' : 'Devamını gör',
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.accent),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        _expanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: AppColors.accent,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Konum kartı ───────────────────────────────────────────────────────────
+  Widget _buildLocationCard(Post post) {
+    final hasCoords = post.konumLat != null && post.konumLng != null;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      decoration: _cardDecoration(),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 46, height: 46,
+                  decoration: BoxDecoration(
+                    color: AppColors.errorSoft,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(Icons.location_on_rounded,
+                      color: AppColors.error, size: 22),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Konum',
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: _kSlate,
+                              letterSpacing: 0.5)),
+                      const SizedBox(height: 4),
+                      Text(post.konum!,
+                          style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: _kNavy)),
+                      if (hasCoords) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEEF2FF),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.gps_fixed_rounded,
+                                  size: 11, color: AppColors.accent),
+                              const SizedBox(width: 4),
+                              Text(
+                                '${post.konumLat!.toStringAsFixed(5)}°N, '
+                                '${post.konumLng!.toStringAsFixed(5)}°E',
+                                style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.accent),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+
+            // Haritada Aç butonu — sadece koordinat varsa
+            if (hasCoords) ...[
+              const SizedBox(height: 14),
+              GestureDetector(
+                onTap: () => _openMaps(post),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF4F46E5), Color(0xFF7C3AED)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                          color: const Color(0xFF6366F1).withOpacity(0.30),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4))
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.map_rounded, color: Colors.white, size: 18),
+                      SizedBox(width: 8),
+                      Text('Haritada Aç',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Floating harita FAB ───────────────────────────────────────────────────
+  Widget _buildMapFAB(Post post) {
+    final isKayip = post.paylasimTuru == 'Kayıp Eşya';
+    final gradientColors = isKayip
+        ? [const Color(0xFFF59E0B), const Color(0xFFEF4444)]
+        : [const Color(0xFF4F46E5), const Color(0xFF7C3AED)];
+    final shadowColor = isKayip
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFF6366F1);
+
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 700),
+      curve: Curves.elasticOut,
+      builder: (_, scale, child) =>
+          Transform.scale(scale: scale, child: child),
+      child: GestureDetector(
+        onTap: () => _openMaps(post),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: gradientColors,
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(32),
+            boxShadow: [
+              BoxShadow(
+                  color: shadowColor.withValues(alpha: 0.55),
+                  blurRadius: 22,
+                  spreadRadius: 2,
+                  offset: const Offset(0, 6)),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 28, height: 28,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.2),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.map_rounded,
+                    color: Colors.white, size: 16),
+              ),
+              const SizedBox(width: 10),
+              const Text('Haritada Gör',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.2)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Harita aç ────────────────────────────────────────────────────────────
+  void _openMaps(Post post) {
+    if (post.konumLat == null || post.konumLng == null) return;
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => MapViewScreen(
+        lat: post.konumLat!,
+        lng: post.konumLng!,
+        label: post.konum ?? 'Konum',
+        isKayipEsya: post.paylasimTuru == 'Kayıp Eşya',
+      ),
+    ));
   }
 
   // ── Etiketler kartı — yeniden tasarlandı ─────────────────────────────────
@@ -926,50 +1192,88 @@ class _PostDetailScreenState extends State<PostDetailScreen>
 
   // ── Meta kart ─────────────────────────────────────────────────────────────
   Widget _buildMetaCard(Post post) {
-    return _sectionCard(
+    return Container(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      child: Column(
-        children: [
-          _metaRow(Icons.category_outlined, 'Kategori', post.kategori ?? '-'),
-          if (post.altKategori != null) ...[
-            const SizedBox(height: 10),
-            _metaRow(Icons.subdirectory_arrow_right_rounded,
-                'Alt Kategori', post.altKategori!),
+      decoration: _cardDecoration(),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Bölüm başlığı
+            Row(
+              children: [
+                Container(
+                  width: 34, height: 34,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEEF2FF),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.info_outline_rounded,
+                      size: 16, color: _kNavy),
+                ),
+                const SizedBox(width: 10),
+                const Text('İlan Detayları',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: _kNavy,
+                        letterSpacing: 0.3)),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _metaRow(Icons.category_outlined, 'Kategori', post.kategori ?? '-'),
+            if (post.altKategori != null) ...[
+              _metaDivider(),
+              _metaRow(Icons.subdirectory_arrow_right_rounded,
+                  'Alt Kategori', post.altKategori!),
+            ],
+            if (post.universite != null) ...[
+              _metaDivider(),
+              _metaRow(Icons.school_outlined, 'Üniversite', post.universite!),
+            ],
+            if (post.esyaDurumu != null && post.esyaDurumu!.isNotEmpty) ...[
+              _metaDivider(),
+              _metaRow(Icons.star_outline_rounded, 'Eşya Durumu',
+                  post.esyaDurumu!),
+            ],
+            if (post.hedefKitle != null) ...[
+              _metaDivider(),
+              _metaRow(Icons.people_alt_outlined, 'Hedef Kitle',
+                  post.hedefKitle!),
+            ],
           ],
-          if (post.universite != null) ...[
-            const SizedBox(height: 10),
-            _metaRow(
-                Icons.school_outlined, 'Üniversite', post.universite!),
-          ],
-          if (post.esyaDurumu != null && post.esyaDurumu!.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            _metaRow(Icons.star_outline_rounded, 'Eşya Durumu',
-                post.esyaDurumu!),
-          ],
-          if (post.hedefKitle != null) ...[
-            const SizedBox(height: 10),
-            _metaRow(Icons.people_alt_outlined, 'Hedef Kitle',
-                post.hedefKitle!),
-          ],
-        ],
+        ),
       ),
     );
   }
 
+  Widget _metaDivider() => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 10),
+        child: Divider(height: 1, color: Color(0xFFEEF0F4)),
+      );
+
   Widget _metaRow(IconData icon, String label, String value) {
     return Row(
       children: [
-        Icon(icon, size: 16, color: _kSlate),
-        const SizedBox(width: 10),
-        Text('$label: ',
-            style: const TextStyle(fontSize: 13, color: _kSlate)),
-        Expanded(
-          child: Text(value,
-              style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: _kNavy)),
+        Container(
+          width: 32, height: 32,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF4F6FA),
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Icon(icon, size: 15, color: _kSlate),
         ),
+        const SizedBox(width: 12),
+        Text(label,
+            style: const TextStyle(
+                fontSize: 12, color: _kSlate, fontWeight: FontWeight.w500)),
+        const Spacer(),
+        Text(value,
+            style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: _kNavy)),
       ],
     );
   }
@@ -983,6 +1287,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
   // ══════════════════════════════════════════════════════════════════════════
 
   Widget _buildStickyBar(Post post, bool showFiyat) {
+    final isKayip = post.paylasimTuru == 'Kayıp Eşya';
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -1029,19 +1334,16 @@ class _PostDetailScreenState extends State<PostDetailScreen>
           ),
           const SizedBox(width: 12),
 
-          // Sağ taraf: kendi ilanı mı değil mi?
           Expanded(
             child: _isOwn
-                ? _buildOwnerTag()   // "Bu sizin ilanınız"
-                : _buildContactBtn(), // "Satıcıyla İletişime Geç"
+                ? _buildOwnerTag()
+                : _buildContactBtn(isKayip: isKayip),
           ),
         ],
       ),
     );
   }
 
-  /// Kendi ilanı — PostCard'da chat butonu hiç render edilmez,
-  /// burada da devre dışı bir etiket gösteriyoruz.
   Widget _buildOwnerTag() {
     return Container(
       height: 52,
@@ -1066,34 +1368,45 @@ class _PostDetailScreenState extends State<PostDetailScreen>
     );
   }
 
-  /// Başkasının ilanı ya da ziyaretçi → butona basınca _openChat
-  Widget _buildContactBtn() {
+  Widget _buildContactBtn({bool isKayip = false}) {
+    final List<Color> gradientColors = isKayip
+        ? [const Color(0xFFF59E0B), const Color(0xFFD97706)]
+        : [_kNavy, const Color(0xFF312E81)];
+    final Color shadowColor = isKayip
+        ? const Color(0x60F59E0B)
+        : _kNavy.withOpacity(0.35);
+    final IconData btnIcon = isKayip
+        ? Icons.volunteer_activism_rounded
+        : Icons.chat_bubble_outline_rounded;
+    final String btnLabel = isKayip
+        ? 'Sahibiyle İletişime Geç'
+        : 'Satıcıyla İletişime Geç';
+
     return GestureDetector(
       onTap: () => _openChat(),
       child: Container(
         height: 52,
         decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [_kNavy, Color(0xFF312E81)],
+          gradient: LinearGradient(
+            colors: gradientColors,
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
           borderRadius: BorderRadius.circular(16),
           boxShadow: [
             BoxShadow(
-                color: _kNavy.withOpacity(0.35),
+                color: shadowColor,
                 blurRadius: 14,
                 offset: const Offset(0, 5))
           ],
         ),
-        child: const Row(
+        child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.chat_bubble_outline_rounded,
-                color: Colors.white, size: 20),
-            SizedBox(width: 10),
-            Text('Satıcıyla İletişime Geç',
-                style: TextStyle(
+            Icon(btnIcon, color: Colors.white, size: 20),
+            const SizedBox(width: 10),
+            Text(btnLabel,
+                style: const TextStyle(
                     color: Colors.white,
                     fontSize: 14,
                     fontWeight: FontWeight.w800)),

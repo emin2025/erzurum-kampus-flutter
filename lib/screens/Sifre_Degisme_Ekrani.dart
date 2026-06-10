@@ -1,4 +1,3 @@
-// ignore_for_file: avoid_print
 import 'package:erzurum_kampus/screens/forgot_password_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';

@@ -50,6 +50,38 @@
       },
       "oauth_client": [
         {
+          "client_id": "322754486531-3pciigrtuin2ntgnsup731u49glvkdld.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.extrour.erzurumkampus",
+            "certificate_hash": "57136592608d43508e95d194538ac672156f7b42"
+          }
+        },
+        {
+          "client_id": "322754486531-arg271rq7l2ihf4hbubsvn5ri4sgoonk.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.extrour.erzurumkampus",
+            "certificate_hash": "fecfc79f275d727c93077cd6cd1a278ce2308bcc"
+          }
+        },
+        {
+          "client_id": "322754486531-nbhncc7gvr48m63f82ikql04nlv2p8ui.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.extrour.erzurumkampus",
+            "certificate_hash": "c5ed42ccae2e48780108e0374f8465203e5c96a3"
+          }
+        },
+        {
+          "client_id": "322754486531-v16em3d6dj6lgfqrbf4b256u0c6khvfr.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.extrour.erzurumkampus",
+            "certificate_hash": "2e40fd262dfb640d467e9848233e115e23dd9e6e"
+          }
+        },
+        {
           "client_id": "322754486531-0kvje77b90f0vbfn6op88j01ogfju8hq.apps.googleusercontent.com",
           "client_type": 3
         }
@@ -91,6 +123,14 @@
           "android_info": {
             "package_name": "com.extrour.etukampus",
             "certificate_hash": "2e40fd262dfb640d467e9848233e115e23dd9e6e"
+          }
+        },
+        {
+          "client_id": "322754486531-ol8bshd5g1pg82iml58mf4k5mne75khm.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.extrour.etukampus",
+            "certificate_hash": "fecfc79f275d727c93077cd6cd1a278ce2308bcc"
           }
         },
         {

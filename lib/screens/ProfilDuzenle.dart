@@ -1,12 +1,18 @@
-// ignore_for_file: avoid_print
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:image_picker/image_picker.dart';
-import '../theme/app_colors.dart'; // Kendi renk dosyanızın yolu
+import 'package:sign_in_with_apple/sign_in_with_apple.dart';
+import '../theme/app_colors.dart';
+import 'login_screen.dart';
 
 class ProfilDuzenle extends StatefulWidget {
   const ProfilDuzenle({super.key});
@@ -33,6 +39,7 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
   User? _currentUser;
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isDeleting = false;
   
   String? _mevcutProfilUrl;
   File? _secilenResim;
@@ -82,7 +89,6 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
         _animController.forward(); // Veriler gelince animasyonla göster
       }
     } catch (e) {
-      print('Veri çekme hatası: $e');
       if (mounted) setState(() => _isLoading = false);
     }
   }
@@ -100,7 +106,6 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
         });
       }
     } catch (e) {
-      print('Resim seçme hatası: $e');
     }
   }
 
@@ -190,27 +195,209 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
     }
   }
 
+  // ─── HESAP SİLME ────────────────────────────────────────────────────────────
+
+  String _generateNonce([int length = 32]) {
+    const chars =
+        '0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz-._';
+    final random = Random.secure();
+    return List.generate(length, (_) => chars[random.nextInt(chars.length)])
+        .join();
+  }
+
+  String _sha256ofString(String input) =>
+      sha256.convert(utf8.encode(input)).toString();
+
+  Future<String?> _showPasswordDialog() {
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _PasswordConfirmDialog(),
+    );
+  }
+
+  Future<void> _deleteCollection(CollectionReference coll) async {
+    final snap = await coll.get();
+    for (final doc in snap.docs) {
+      await doc.reference.delete();
+    }
+  }
+
+  Future<void> _hesabiSil() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.red.shade50,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.delete_forever_rounded,
+                color: Colors.red, size: 24),
+          ),
+          const SizedBox(width: 12),
+          const Text('Hesabı Sil',
+              style: TextStyle(fontWeight: FontWeight.w800)),
+        ]),
+        content: const Text(
+          'Bu işlem geri alınamaz!\n\n'
+          '• Profiliniz kalıcı olarak silinecek\n'
+          '• Tüm ilanlarınız kaldırılacak\n'
+          '• Favorileriniz ve mesajlarınız silinecek\n\n'
+          'Hesabınızı kalıcı olarak silmek istiyor musunuz?',
+          style: TextStyle(height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Vazgeç',
+                style: TextStyle(color: AppColors.textSecondary)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red, foregroundColor: Colors.white),
+            child: const Text('Hesabı Sil'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    final providers = user.providerData.map((p) => p.providerId).toList();
+    AuthCredential? credential;
+
+    try {
+      if (providers.contains('password')) {
+        final password = await _showPasswordDialog();
+        if (password == null || password.isEmpty || !mounted) return;
+        credential = EmailAuthProvider.credential(
+          email: user.email ?? '',
+          password: password,
+        );
+      } else if (providers.contains('google.com')) {
+        await GoogleSignIn.instance.initialize();
+        final googleUser = await GoogleSignIn.instance.authenticate();
+        if (googleUser == null || !mounted) return;
+        credential = GoogleAuthProvider.credential(
+            idToken: googleUser.authentication.idToken);
+      } else if (providers.contains('apple.com')) {
+        final rawNonce = _generateNonce();
+        final nonce = _sha256ofString(rawNonce);
+        final appleCredential = await SignInWithApple.getAppleIDCredential(
+          scopes: [AppleIDAuthorizationScopes.email],
+          nonce: nonce,
+        );
+        final identityToken = appleCredential.identityToken;
+        if (identityToken == null || !mounted) return;
+        credential = OAuthProvider('apple.com').credential(
+          idToken: identityToken,
+          rawNonce: rawNonce,
+          accessToken: appleCredential.authorizationCode,
+        );
+      }
+    } on SignInWithAppleAuthorizationException catch (e) {
+      if (e.code == AuthorizationErrorCode.canceled) return;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Kimlik doğrulaması başarısız: ${e.message}'),
+          backgroundColor: Colors.red,
+        ));
+      }
+      return;
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('canceled') || msg.contains('cancel')) return;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Kimlik doğrulaması başarısız: $e'),
+          backgroundColor: Colors.red,
+        ));
+      }
+      return;
+    }
+
+    if (credential != null) {
+      try {
+        await user.reauthenticateWithCredential(credential);
+      } on FirebaseAuthException catch (e) {
+        if (!mounted) return;
+        final msg = (e.code == 'wrong-password' ||
+                e.code == 'invalid-credential')
+            ? 'Şifre hatalı. Lütfen tekrar deneyin.'
+            : 'Kimlik doğrulaması başarısız: ${e.message}';
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(msg), backgroundColor: Colors.red));
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    setState(() => _isDeleting = true);
+
+    try {
+      final uid = user.uid;
+      await _deleteCollection(
+          _db.collection('users').doc(uid).collection('blockedUsers'));
+      await _deleteCollection(
+          _db.collection('users').doc(uid).collection('favorites'));
+      final postsSnap = await _db
+          .collection('Posts')
+          .where('userId', isEqualTo: uid)
+          .get();
+      for (final doc in postsSnap.docs) {
+        await doc.reference.delete();
+      }
+      await _db.collection('users').doc(uid).delete();
+      await user.delete();
+
+      if (!mounted) return;
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        (route) => false,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isDeleting = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Hesap silinemedi: $e'),
+        backgroundColor: Colors.red,
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
+  }
+
   // ─── EKRAN ÇİZİMİ (UI) ──────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         centerTitle: true,
-        title: const Text('Profili Düzenle', style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
+        title: Text('Profili Düzenle', style: TextStyle(color: context.kcText, fontWeight: FontWeight.bold, fontSize: 18)),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.textPrimary),
           onPressed: () => Navigator.pop(context),
         ),
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.accent))
-          : FadeTransition(
+      body: Stack(
+        children: [
+          if (_isLoading)
+            const Center(child: CircularProgressIndicator(color: AppColors.accent))
+          else
+            FadeTransition(
               opacity: _fadeAnimation,
               child: GestureDetector(
-                onTap: () => FocusScope.of(context).unfocus(), // Ekrana tıklayınca klavyeyi kapat
+                onTap: () => FocusScope.of(context).unfocus(),
                 child: SingleChildScrollView(
                   physics: const BouncingScrollPhysics(),
                   padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -320,13 +507,80 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
                                 : const Text('Değişiklikleri Kaydet', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
                           ),
                         ),
-                        const SizedBox(height: 40), // Alt boşluk
+                        const SizedBox(height: 48),
+
+                        // ── Hesap Yönetimi ──
+                        _buildSectionTitle('Hesap Yönetimi'),
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                                color: Colors.grey.shade200, width: 1.5),
+                          ),
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 4),
+                            leading: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.red.shade50,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(Icons.delete_outline_rounded,
+                                  color: Colors.red.shade400, size: 20),
+                            ),
+                            title: Text(
+                              'Hesabı Sil',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.red.shade400,
+                              ),
+                            ),
+                            subtitle: const Text(
+                              'Hesabınız ve tüm verileriniz kalıcı olarak silinir.',
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textMuted),
+                            ),
+                            trailing: Icon(Icons.chevron_right_rounded,
+                                color: Colors.grey.shade400),
+                            onTap: _hesabiSil,
+                          ),
+                        ),
+
+                        const SizedBox(height: 40),
                       ],
                     ),
                   ),
                 ),
               ),
             ),
+          if (_isDeleting)
+            Container(
+              color: Colors.black54,
+              child: const Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(color: Colors.white),
+                    SizedBox(height: 16),
+                    Text(
+                      'Hesap siliniyor...',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -418,6 +672,92 @@ class _ModalButton extends StatelessWidget {
           Text(label, style: const TextStyle(fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
         ],
       ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Şifre onay diyaloğu — kendi StatefulWidget'ı olduğu için controller
+//  lifecycle'ı güvenli yönetilir, StatefulBuilder karmaşası yoktur.
+// ─────────────────────────────────────────────────────────────────────────────
+class _PasswordConfirmDialog extends StatefulWidget {
+  const _PasswordConfirmDialog();
+
+  @override
+  State<_PasswordConfirmDialog> createState() => _PasswordConfirmDialogState();
+}
+
+class _PasswordConfirmDialogState extends State<_PasswordConfirmDialog> {
+  late final TextEditingController _ctrl;
+  bool _obscure = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: const Text('Kimliğinizi Doğrulayın',
+          style: TextStyle(fontWeight: FontWeight.w800)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Hesabınızı silmek için şifrenizi girin.',
+            style: TextStyle(color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _ctrl,
+            obscureText: _obscure,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) {
+              if (_ctrl.text.trim().isEmpty) return;
+              Navigator.pop(context, _ctrl.text.trim());
+            },
+            decoration: InputDecoration(
+              hintText: 'Şifreniz',
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              suffixIcon: IconButton(
+                icon: Icon(
+                    _obscure ? Icons.visibility_off : Icons.visibility,
+                    size: 20),
+                onPressed: () => setState(() => _obscure = !_obscure),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('İptal',
+              style: TextStyle(color: AppColors.textSecondary)),
+        ),
+        ElevatedButton(
+          onPressed: () {
+            if (_ctrl.text.trim().isEmpty) return;
+            Navigator.pop(context, _ctrl.text.trim());
+          },
+          style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red, foregroundColor: Colors.white),
+          child: const Text('Onayla'),
+        ),
+      ],
     );
   }
 }

@@ -1,6 +1,6 @@
-// ignore_for_file: avoid_print
 import 'dart:convert';
 import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -12,10 +12,26 @@ class NotificationService {
 
   static const String _appId = '91f1b684-c228-4c9a-9fa6-14a1bf370680';
 
-  /// main.dart'ta MaterialApp'e bu key verilmeli:
-  /// navigatorKey: NotificationService.navigatorKey
   static final GlobalKey<NavigatorState> navigatorKey =
       GlobalKey<NavigatorState>();
+
+  static void Function(String senderUserId)? _chatCallback;
+  static void registerChatCallback(void Function(String senderUserId) cb) {
+    _chatCallback = cb;
+  }
+
+  // Aynı kişiye 30 saniye içinde tekrar bildirim gönderme
+  static final Map<String, DateTime> _lastSent = {};
+  static const _cooldown = Duration(seconds: 30);
+
+  static bool _canSend(String key) {
+    final last = _lastSent[key];
+    if (last == null || DateTime.now().difference(last) > _cooldown) {
+      _lastSent[key] = DateTime.now();
+      return true;
+    }
+    return false;
+  }
 
   // ══════════════════════════════════════════════════════════════════════════
   //  BAŞLAT
@@ -25,44 +41,85 @@ class NotificationService {
     OneSignal.initialize(_appId);
     await OneSignal.Notifications.requestPermission(true);
 
-    // Bildirime tıklanınca tetiklenir (uygulama arka planda veya kapalıyken de)
-    OneSignal.Notifications.addClickListener((event) {
-      final data = event.notification.additionalData;
-      print('🔍 LOG 10 [NotifService]: Bildirime tıklandı! Ham veri: $data');
-
-      if (data == null) {
-        print('🚨 LOG 11 [NotifService]: additionalData null, yönlendirme iptal.');
-        return;
+    // Token hazır olduğunda Firestore'a kaydet
+    OneSignal.User.pushSubscription.addObserver((state) {
+      final newId = state.current.id;
+      if (newId != null && newId.isNotEmpty) {
+        _tokenGelinceFirsatStoruna(newId);
       }
-
-      final rawId = data['postId'];
-      if (rawId == null) {
-        print('🚨 LOG 11 [NotifService]: postId alanı yok, yönlendirme iptal.');
-        return;
-      }
-
-      final postId = rawId.toString().trim();
-      if (postId.isEmpty) {
-        print('🚨 LOG 11 [NotifService]: postId boş string, yönlendirme iptal.');
-        return;
-      }
-
-      print('🔍 LOG 12 [NotifService]: postId alındı: "$postId" → Sayfa açılıyor.');
-      _openPostDetail(postId);
     });
 
-    // Uygulama öndeyken gelen bildirimleri de göster
+    OneSignal.Notifications.addClickListener((event) {
+      final data = event.notification.additionalData;
+      if (data == null) return;
+
+      final type = data['type']?.toString() ?? '';
+      if (type == 'chat') {
+        final senderUid = data['senderUserId']?.toString().trim() ?? '';
+        if (senderUid.isNotEmpty) _chatCallback?.call(senderUid);
+        return;
+      }
+
+      final postId = data['postId']?.toString().trim() ?? '';
+      if (postId.isNotEmpty) _openPostDetail(postId);
+    });
+
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
       event.preventDefault();
       event.notification.display();
     });
   }
 
+  // ── Token gelince Firestore güncelle ──────────────────────────────────────
+
+  Future<void> _tokenGelinceFirsatStoruna(String token) async {
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null) return;
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .update({'pushToken': token});
+    } catch (_) {}
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  MESAJ BİLDİRİMİ GÖNDER
+  // ══════════════════════════════════════════════════════════════════════════
+
+  Future<void> sendMesajBildirimi({
+    required String hedefPushToken,
+    required String gonderenAd,
+    required String gonderenUserId,
+    required String mesaj,
+    required String oneSignalRestApiKey,
+  }) async {
+    if (hedefPushToken.isEmpty || oneSignalRestApiKey.isEmpty) return;
+    if (!_canSend(hedefPushToken)) return;
+
+    try {
+      await http.post(
+        Uri.parse('https://onesignal.com/api/v1/notifications'),
+        headers: {
+          'Content-Type':  'application/json',
+          'Authorization': 'Basic $oneSignalRestApiKey',
+        },
+        body: jsonEncode({
+          'app_id':                   _appId,
+          'include_subscription_ids': [hedefPushToken],
+          'headings':  {'en': gonderenAd.isNotEmpty ? gonderenAd : 'Yeni Mesaj'},
+          'contents':  {'en': mesaj.isNotEmpty ? mesaj : '📷 Resim'},
+          'data': {
+            'type':         'chat',
+            'senderUserId': gonderenUserId,
+          },
+        }),
+      );
+    } catch (_) {}
+  }
+
   // ══════════════════════════════════════════════════════════════════════════
   //  KAYIP EŞYA BİLDİRİMİ GÖNDER
-  //  • Tüm kullanıcılar çekilip Türkçe-karakter-duyarsız eşleşme yapılır.
-  //  • Eşleşen kullanıcının pushToken'ına OneSignal bildirimi atılır.
-  //  • data alanına postId eklenir → tıklamada doğru sayfayı açmak için.
   // ══════════════════════════════════════════════════════════════════════════
 
   Future<void> sendKayipEsyaNotification({
@@ -70,28 +127,10 @@ class NotificationService {
     required String kayipEsyaSahibi,
     required String oneSignalRestApiKey,
   }) async {
-    print('🔍 LOG 13 [NotifService]: Bildirim gönderme başladı. '
-        'Hedef isim: "$kayipEsyaSahibi", İlan ID: "$postId"');
+    if (kayipEsyaSahibi.trim().isEmpty || oneSignalRestApiKey.isEmpty ||
+        postId.trim().isEmpty) return;
 
-    final isimTemiz = kayipEsyaSahibi.trim();
-    if (isimTemiz.isEmpty) {
-      print('🚨 LOG 14 [NotifService]: Eşya sahibi adı boş, bildirim iptal.');
-      return;
-    }
-    if (oneSignalRestApiKey.isEmpty) {
-      print('🚨 LOG 14 [NotifService]: OneSignal API key boş, bildirim iptal.');
-      return;
-    }
-    if (postId.trim().isEmpty) {
-      print('🚨 LOG 14 [NotifService]: postId boş, bildirim iptal.');
-      return;
-    }
-
-    final arananNorm = _normalize(isimTemiz);
-    print('🔍 LOG 15 [NotifService]: Normalize edilmiş arama: "$arananNorm"');
-
-    // Tüm kullanıcıları çek ve isim karşılaştır
-    // Not: Kullanıcı sayısı çok büyürse bunu sunucu tarafında yapmalısın.
+    final arananNorm = _normalize(kayipEsyaSahibi.trim());
     final snapshot =
         await FirebaseFirestore.instance.collection('users').get();
 
@@ -100,47 +139,34 @@ class NotificationService {
 
     for (final doc in snapshot.docs) {
       final data = doc.data();
-      final ad     = (data['ad']     as String? ?? '').trim();
-      final soyad  = (data['soyad']  as String? ?? '').trim();
-      final tamAd  = '$ad $soyad'.trim();
-      final dbNorm = _normalize(tamAd);
-
-      if (dbNorm == arananNorm) {
+      final tamAd = '${data['ad'] ?? ''} ${data['soyad'] ?? ''}'.trim();
+      if (_normalize(tamAd) == arananNorm) {
         targetPushToken = data['pushToken'] as String?;
-        gercekIsim      = tamAd;
-        print('🔍 LOG 16 [NotifService]: Eşleşme bulundu! '
-            'Gerçek isim: "$gercekIsim", token: $targetPushToken');
+        gercekIsim = tamAd;
         break;
       }
     }
 
-    if (targetPushToken == null || targetPushToken.isEmpty) {
-      print('🚨 LOG 17 [NotifService]: Kullanıcı bulunamadı veya pushToken yok. '
-          'Bildirim iptal.');
-      return;
-    }
+    if (targetPushToken == null || targetPushToken.isEmpty) return;
 
-    final response = await http.post(
-      Uri.parse('https://onesignal.com/api/v1/notifications'),
-      headers: {
-        'Content-Type':  'application/json',
-        'Authorization': 'Basic $oneSignalRestApiKey',
-      },
-      body: jsonEncode({
-        'app_id':             _appId,
-        'include_player_ids': [targetPushToken],
-        'headings':  {'en': 'Kayıp Eşyan Bulunmuş Olabilir! 🥳'},
-        'contents':  {
-          'en': '$gercekIsim, biri senin adına bir kayıp eşya ilanı paylaştı. '
-                'Hemen kontrol et!',
+    try {
+      await http.post(
+        Uri.parse('https://onesignal.com/api/v1/notifications'),
+        headers: {
+          'Content-Type':  'application/json',
+          'Authorization': 'Basic $oneSignalRestApiKey',
         },
-        // ← postId burada gönderiliyor; tıklamada bu data yakalanır
-        'data': {'postId': postId.trim()},
-      }),
-    );
-
-    print('🔍 LOG 18 [NotifService]: OneSignal yanıtı: '
-        '${response.statusCode} — ${response.body}');
+        body: jsonEncode({
+          'app_id':                   _appId,
+          'include_subscription_ids': [targetPushToken],
+          'headings':  {'en': 'Kayıp Eşyan Bulunmuş Olabilir! 🥳'},
+          'contents':  {
+            'en': '$gercekIsim, biri senin adına bir kayıp eşya ilanı paylaştı.',
+          },
+          'data': {'postId': postId.trim()},
+        }),
+      );
+    } catch (_) {}
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -148,39 +174,22 @@ class NotificationService {
   // ══════════════════════════════════════════════════════════════════════════
 
   void _openPostDetail(String postId) {
-    print('🔍 LOG 19 [NotifService]: PostDetailScreen açılıyor. ID: "$postId"');
-
-    final nav = navigatorKey.currentState;
-    if (nav == null) {
-      print('🚨 LOG 20 [NotifService]: navigatorKey.currentState null! '
-          'main.dart\'ta MaterialApp\'e navigatorKey atandı mı?');
-      return;
-    }
-
-    nav.push(
-      MaterialPageRoute(
-        builder: (_) => PostDetailScreen(postId: postId),
-      ),
-    );
+    navigatorKey.currentState?.push(MaterialPageRoute(
+      builder: (_) => PostDetailScreen(postId: postId),
+    ));
   }
 
   // ══════════════════════════════════════════════════════════════════════════
-  //  YARDIMCI — Türkçe karakter & büyük/küçük harf normalizasyonu
+  //  YARDIMCI
   // ══════════════════════════════════════════════════════════════════════════
 
   String _normalize(String text) {
     if (text.isEmpty) return '';
     return text
         .toLowerCase()
-        .replaceAll('ğ', 'g')
-        .replaceAll('ü', 'u')
-        .replaceAll('ş', 's')
-        .replaceAll('ı', 'i')
-        .replaceAll('ö', 'o')
-        .replaceAll('ç', 'c')
-        .replaceAll('İ', 'i')
-        .replaceAll('I', 'i')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+        .replaceAll('ğ', 'g').replaceAll('ü', 'u').replaceAll('ş', 's')
+        .replaceAll('ı', 'i').replaceAll('ö', 'o').replaceAll('ç', 'c')
+        .replaceAll('İ', 'i').replaceAll('I', 'i')
+        .replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 }

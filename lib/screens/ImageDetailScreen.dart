@@ -2,6 +2,7 @@
 //  ImageDetailScreen — Çift Tıklama Destekli Modern Resim Galerisi
 // ══════════════════════════════════════════════════════════════════════════════
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 class ImageDetailScreen extends StatefulWidget {
@@ -148,25 +149,22 @@ class _ZoomableImageState extends State<_ZoomableImage> with SingleTickerProvide
         panEnabled: true, // Sağa sola ve yukarı aşağı kaydırma
         child: Center(
           child: widget.url.startsWith('http')
-              ? Image.network(
-                  widget.url,
-                  fit: BoxFit.contain,
-                  loadingBuilder: (context, child, loadingProgress) {
-                    if (loadingProgress == null) return child;
-                    return const Center(
-                      child: CircularProgressIndicator(color: Colors.white54),
-                    );
-                  },
-                  errorBuilder: (context, error, stackTrace) => const Icon(
+              ? CachedNetworkImage(
+                  imageUrl   : widget.url,
+                  fit        : BoxFit.contain,
+                  placeholder: (_, __) => const Center(
+                    child: CircularProgressIndicator(color: Colors.white54),
+                  ),
+                  errorWidget: (_, __, ___) => const Icon(
                     Icons.broken_image_outlined,
                     color: Colors.white30,
-                    size: 64,
+                    size : 64,
                   ),
                 )
               : const Icon(
                   Icons.image_outlined,
                   color: Colors.white30,
-                  size: 64,
+                  size : 64,
                 ),
         ),
       ),

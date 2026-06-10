@@ -108,9 +108,9 @@ class _OfferBottomSheetState extends State<OfferBottomSheet> {
     final ekliTur = _ekliTur(widget.kategori);
 
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      decoration: BoxDecoration(
+        color: context.kcSurf,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       ),
       padding: EdgeInsets.fromLTRB(24, 20, 24, 24 + bottomPad),
       child: Column(
@@ -122,7 +122,7 @@ class _OfferBottomSheetState extends State<OfferBottomSheet> {
             child: Container(
               width: 40, height: 4,
               decoration: BoxDecoration(
-                color: AppColors.border,
+                color: context.kcBord,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -152,7 +152,7 @@ class _OfferBottomSheetState extends State<OfferBottomSheet> {
                       style: Theme.of(context)
                           .textTheme
                           .bodySmall
-                          ?.copyWith(color: AppColors.textSecondary),
+                          ?.copyWith(color: context.kcSub),
                     ),
                   ],
                 ),
@@ -160,7 +160,7 @@ class _OfferBottomSheetState extends State<OfferBottomSheet> {
             ],
           ),
           const SizedBox(height: 20),
-          const Divider(color: AppColors.border),
+          Divider(color: context.kcBord),
           const SizedBox(height: 16),
 
           if (!_showManuel) ...[
@@ -234,7 +234,7 @@ class _OfferBottomSheetState extends State<OfferBottomSheet> {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),
-                foregroundColor: AppColors.textPrimary,
+                foregroundColor: context.kcText,
               ),
             ),
           ] else ...[
@@ -251,10 +251,10 @@ class _OfferBottomSheetState extends State<OfferBottomSheet> {
               inputFormatters: [
                 FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
               ],
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 22,
                 fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
+                color: context.kcText,
               ),
               decoration: InputDecoration(
                 prefixText: '₺ ',
@@ -265,14 +265,14 @@ class _OfferBottomSheetState extends State<OfferBottomSheet> {
                 ),
                 hintText: '0.00',
                 filled: true,
-                fillColor: AppColors.surfaceSecondary,
+                fillColor: context.kcSurf2,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none,
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
-                  borderSide: const BorderSide(color: AppColors.border),
+                  borderSide: BorderSide(color: context.kcBord),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),

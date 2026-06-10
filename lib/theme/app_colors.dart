@@ -1,5 +1,29 @@
 import 'package:flutter/material.dart';
 
+/// Karanlık/açık moda göre doğru rengi döndüren BuildContext extension'ı.
+/// Her widget'ta `Theme.of(context).colorScheme.xxx` yazmak yerine kısa alias.
+extension ThemeColors on BuildContext {
+  bool get isDark => Theme.of(this).brightness == Brightness.dark;
+  ColorScheme get cs => Theme.of(this).colorScheme;
+
+  // Scaffold / sayfa arkaplanı
+  Color get kcBg    => Theme.of(this).scaffoldBackgroundColor;
+  // Kart / dialog yüzeyi
+  Color get kcSurf  => cs.surface;
+  // Input alanları, chip bg, hafif vurgu
+  Color get kcSurf2 => cs.surfaceContainerHighest;
+  // Kenarlık
+  Color get kcBord  => cs.outline;
+  // Ana metin
+  Color get kcText  => cs.onSurface;
+  // İkincil metin
+  Color get kcSub   => isDark ? const Color(0xFF9A9A9A) : AppColors.textSecondary;
+  // Soluk metin
+  Color get kcMuted => isDark ? const Color(0xFF5A5A5A) : AppColors.textMuted;
+  // Gölge (dark modda neredeyse sıfır)
+  Color get kcShadow => isDark ? Colors.transparent : AppColors.shadowSoft;
+}
+
 /// Uygulamanın tüm renk tanımları — tek kaynak, hiçbir yerde hardcode renk yok.
 abstract final class AppColors {
   // --- Marka Renkleri ---

@@ -1,4 +1,3 @@
-// ignore_for_file: avoid_print
 
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/FullscreenVideoScreen.dart';
@@ -14,6 +13,9 @@ import 'package:erzurum_kampus/screens/VideoPlayerManager.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:erzurum_kampus/screens/MapViewScreen.dart';
+
+const _kAdminUid = 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
 
 /// Java'daki PostAdapter.onBindViewHolder() + PostHolder'ın tam Flutter karşılığı.
 ///
@@ -228,6 +230,18 @@ void _goChat({String? teklifMesaj}) {
     )));
   }
 
+  void _openMaps(Post post) {
+    if (post.konumLat == null || post.konumLng == null) return;
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => MapViewScreen(
+        lat: post.konumLat!,
+        lng: post.konumLng!,
+        label: post.konum ?? 'Konum',
+        isKayipEsya: post.paylasimTuru == 'Kayıp Eşya',
+      ),
+    ));
+  }
+
   void _goImageDetail(int index) {
     if (_post.gosterilecekResimler?.isEmpty ?? true) return;
     Navigator.push(context, MaterialPageRoute(builder: (_) => ImageDetailScreen(
@@ -291,7 +305,7 @@ void _goChat({String? teklifMesaj}) {
       _post.paylasimTuru != 'Bağış' &&
       _post.paylasimTuru != 'Kayıp Eşya';
 
-  bool get _needsExpand => (_post.aciklama?.length ?? 0) > 81;
+  // _needsExpand artık LayoutBuilder içinde TextPainter ile hesaplanıyor
 
   bool get _showVideoBtn =>
       _hasVideo || (_post.videoResim?.isNotEmpty ?? false);
@@ -305,11 +319,11 @@ void _goChat({String? teklifMesaj}) {
     return Container(
       margin: const EdgeInsets.only(left: 4, right: 4, top: 1, bottom: 3),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: context.kcSurf,
         borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
-            color: AppColors.shadowMedium,
+            color: context.kcShadow,
             blurRadius: 14,
             offset: const Offset(0, 5),
           ),
@@ -339,7 +353,7 @@ void _goChat({String? teklifMesaj}) {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceSecondary,
+                  color: context.kcSurf2,
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Row(
@@ -350,15 +364,28 @@ void _goChat({String? teklifMesaj}) {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            _username.isNotEmpty ? _username : 'Kullanıcı',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textPrimary,
-                            ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  _username.isNotEmpty ? _username : 'Kullanıcı',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize  : 14,
+                                    fontWeight: FontWeight.w700,
+                                    color     : context.kcText,
+                                  ),
+                                ),
+                              ),
+                              if (_post.userId == _kAdminUid)
+                                const Padding(
+                                  padding: EdgeInsets.only(left: 4),
+                                  child: Icon(Icons.verified_rounded,
+                                      color: Color(0xFF1D9BF0), size: 15),
+                                ),
+                            ],
                           ),
                           Row(
                             children: [
@@ -413,13 +440,13 @@ void _goChat({String? teklifMesaj}) {
             child: Container(
               width: 36, height: 36,
               decoration: BoxDecoration(
-                color: AppColors.surfaceSecondary,
+                color: context.kcSurf2,
                 shape: BoxShape.circle,
               ),
-              child: const Icon(
+              child: Icon(
                 Icons.more_vert_rounded,
                 size: 20,
-                color: AppColors.textSecondary,
+                color: context.kcSub,
               ),
             ),
           ),
@@ -445,7 +472,7 @@ void _goChat({String? teklifMesaj}) {
                   key: ValueKey(_post.documentId ?? ''),
                   imageUrls: _post.gosterilecekResimler ?? [],
                   videoResimUrls: _post.videoResim ?? [],
-                  height: 240,
+                  height: 360,
                   onImageTap: _goImageDetail,
                   onVideoThumbnailTap: _toggleVideo,
                 ),
@@ -608,56 +635,80 @@ void _goChat({String? teklifMesaj}) {
             ),
             const SizedBox(height: 8),
           ],
-          // Açıklama
-          RichText(
-            maxLines: _isExpanded ? 11 : 2,
-            overflow: TextOverflow.ellipsis,
-            text: TextSpan(children: [
-              if (_userFirstName.isNotEmpty)
+          // Açıklama — gerçek satır sayısına göre aç/kapat
+          LayoutBuilder(
+            builder: (ctx, constraints) {
+              final span = TextSpan(children: [
+                if (_userFirstName.isNotEmpty)
+                  TextSpan(
+                    text: '$_userFirstName ',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: context.kcText,
+                    ),
+                  ),
                 TextSpan(
-                  text: '$_userFirstName ',
-                  style: const TextStyle(
+                  text: _post.aciklama ?? '',
+                  style: TextStyle(
                     fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
+                    color: context.kcSub,
+                    height: 1.4,
                   ),
                 ),
-              TextSpan(
-                text: _post.aciklama ?? '',
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: AppColors.textSecondary,
-                  height: 1.4,
+              ]);
+
+              final tp = TextPainter(
+                text: span,
+                maxLines: 3,
+                textDirection: TextDirection.ltr,
+              )..layout(maxWidth: constraints.maxWidth);
+
+              final needsExpand = tp.didExceedMaxLines;
+
+              return GestureDetector(
+                onTap: needsExpand
+                    ? () => setState(() => _isExpanded = !_isExpanded)
+                    : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    RichText(
+                      maxLines: _isExpanded ? null : 3,
+                      overflow: (needsExpand && !_isExpanded)
+                          ? TextOverflow.ellipsis
+                          : TextOverflow.visible,
+                      text: span,
+                    ),
+                    if (needsExpand)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          _isExpanded
+                              ? 'Devamını Gizle...'
+                              : 'Devamını Gör...',
+                          style: const TextStyle(
+                            color: Color(0xFF1976D2),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-              ),
-            ]),
+              );
+            },
           ),
-          // Devamını Gör
-          if (_needsExpand)
-            GestureDetector(
-              onTap: () => setState(() => _isExpanded = !_isExpanded),
-              child: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  _isExpanded ? 'Devamını Gizle...' : 'Devamını Gör...',
-                  style: const TextStyle(
-                    color: Color(0xFF1976D2),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ),
           // Konum
           if (_post.konum != null && _post.konum!.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.location_on_outlined,
                     size: 14,
-                    color: AppColors.textMuted,
+                    color: context.kcMuted,
                   ),
                   const SizedBox(width: 4),
                   Expanded(
@@ -665,12 +716,56 @@ void _goChat({String? teklifMesaj}) {
                       _post.konum!,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: AppColors.textMuted,
+                        color: context.kcMuted,
                       ),
                     ),
                   ),
+                  if (_post.konumLat != null && _post.konumLng != null) ...[
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () => _openMaps(_post),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: _post.paylasimTuru == 'Kayıp Eşya'
+                              ? const Color(0xFFFFF7ED)
+                              : const Color(0xFFEEF2FF),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _post.paylasimTuru == 'Kayıp Eşya'
+                                ? const Color(0xFFFDE68A)
+                                : const Color(0xFFC7D2FE),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.map_rounded,
+                              size: 11,
+                              color: _post.paylasimTuru == 'Kayıp Eşya'
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF4F46E5),
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Haritada Gör',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: _post.paylasimTuru == 'Kayıp Eşya'
+                                    ? const Color(0xFFD97706)
+                                    : const Color(0xFF4F46E5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -689,21 +784,23 @@ class _PostProfileAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (imageUrl != null && imageUrl!.startsWith('http')) {
       return CachedNetworkImage(
-        imageUrl: imageUrl!,
-        imageBuilder: (context, imageProvider) => CircleAvatar(
-          radius: 21,
-          backgroundImage: imageProvider,
-          backgroundColor: AppColors.accentSoft,
+        imageUrl      : imageUrl!,
+        memCacheWidth : 84,
+        memCacheHeight: 84,
+        imageBuilder  : (context, imageProvider) => CircleAvatar(
+          radius          : 21,
+          backgroundImage : imageProvider,
+          backgroundColor : AppColors.accentSoft,
         ),
         placeholder: (context, url) => const CircleAvatar(
-          radius: 21,
+          radius         : 21,
           backgroundColor: AppColors.accentSoft,
-          child: CircularProgressIndicator(strokeWidth: 2),
+          child          : CircularProgressIndicator(strokeWidth: 2),
         ),
         errorWidget: (context, url, error) => const CircleAvatar(
-          radius: 21,
+          radius         : 21,
           backgroundColor: AppColors.accentSoft,
-          child: Icon(Icons.person_rounded, size: 22, color: AppColors.accent),
+          child          : Icon(Icons.person_rounded, size: 22, color: AppColors.accent),
         ),
       );
     }

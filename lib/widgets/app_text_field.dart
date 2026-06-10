@@ -59,20 +59,20 @@ class AppTextField extends StatelessWidget {
       focusNode: focusNode,
       onFieldSubmitted: onFieldSubmitted,
       readOnly: readOnly,
-      style: const TextStyle(
+      style: TextStyle(
         fontSize: 15,
         fontWeight: FontWeight.w500,
-        color: AppColors.textPrimary,
+        color: context.kcText,
       ),
       decoration: InputDecoration(
         labelText: label,
         prefixText: prefixText,
-        prefixStyle: const TextStyle(
+        prefixStyle: TextStyle(
           fontSize: 15,
           fontWeight: FontWeight.w500,
-          color: AppColors.textSecondary,
+          color: context.kcSub,
         ),
-        prefixIcon: Icon(prefixIcon, size: 20, color: AppColors.textMuted),
+        prefixIcon: Icon(prefixIcon, size: 20, color: context.kcMuted),
         suffixIcon: isPassword
             ? _PasswordToggleIcon(
                 obscureText: obscureText,
@@ -99,7 +99,7 @@ class _PasswordToggleIcon extends StatelessWidget {
             ? Icons.visibility_off_outlined
             : Icons.visibility_outlined,
         size: 20,
-        color: AppColors.textMuted,
+        color: context.kcMuted,
       ),
       onPressed: onToggle,
       splashRadius: 20,

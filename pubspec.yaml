@@ -1,7 +1,7 @@
 name: erzurum_kampus
-description: "A new Flutter project."
+description: "Erzurum'daki öğrenciler için ikinci el eşya, kayıp eşya ve bağış platformu."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.5+27
 
 environment:
   sdk: ^3.11.5
@@ -14,12 +14,14 @@ dependencies:
   
   # Firebase - Birbiriyle Uyumlu En Güncel Sürümler
   firebase_core: ^3.10.1
-  firebase_auth: ^5.5.0
+  firebase_auth: ^5.7.0
   cloud_firestore: ^5.6.2
   firebase_storage: ^12.4.10  # Çakışmayı çözen anahtar sürüm burası
   
   # Araçlar
   google_sign_in: ^7.0.0
+  sign_in_with_apple: ^8.0.0
+  crypto: ^3.0.3
   shared_preferences: ^2.5.2
   
   # Medya ve İzinler
@@ -37,16 +39,39 @@ dependencies:
   http: ^1.6.0
   firebase_remote_config: ^5.5.0
   onesignal_flutter: ^5.5.1
-  share_plus: ^13.1.0
+  share_plus: ^12.0.2
+  google_mobile_ads: ^5.3.1
   app_links: ^7.0.0
   cached_network_image: ^3.3.1
+  flutter_svg: ^2.0.10+1
   url_launcher: ^6.2.6
+  file_picker: ^8.1.8
+  geolocator: ^13.0.2
+  geocoding: ^3.0.0
+  flutter_map: ^7.0.0
+  latlong2: ^0.9.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
   change_app_package_name: ^1.5.0
+  flutter_launcher_icons: ^0.14.3
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/icon/
+
+# flutter pub run flutter_launcher_icons
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#FDFEFF"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
+  min_sdk_android: 21
+  web:
+    generate: false
+

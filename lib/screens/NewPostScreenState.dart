@@ -1,15 +1,21 @@
 import 'dart:io';
 import 'dart:ui';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:erzurum_kampus/screens/FilterOptions.dart';
+import 'package:erzurum_kampus/screens/LocationService.dart';
+import 'package:erzurum_kampus/screens/MapPickerScreen.dart';
 import 'package:erzurum_kampus/screens/NotificationService.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:erzurum_kampus/screens/OcrService.dart';
 import 'package:erzurum_kampus/screens/PostUploadService.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -81,6 +87,7 @@ class _NewPostScreenState extends State<NewPostScreen>
   final _uploader = PostUploadService.instance;
   final _ocr      = OcrService.instance;
   final _picker   = ImagePicker();
+  final _auth     = FirebaseAuth.instance;
 
   // ── Adım ──────────────────────────────────────────────────────────────────
   int _step = 0;
@@ -98,8 +105,12 @@ class _NewPostScreenState extends State<NewPostScreen>
   final List<File>   _imageFiles   = [];
   final List<File>   _videoFiles   = [];
   final List<File>   _thumbFiles   = [];
-  final List<String> _mediaTypes   = [];
-  final List<String> _previewPaths = [];
+  final List<String> _mediaTypes   = [];    // 'image' | 'video' | 'image_url' | 'video_url'
+  final List<String> _previewPaths = [];    // local path veya http URL
+  // Düzenleme modunda Firestore'dan gelen mevcut URL'ler (silinmeyenler korunur)
+  final List<String> _existingImageUrls = [];
+  final List<String> _existingVideoUrls = [];
+  final List<String> _existingThumbUrls = [];
   // FIX: PageController'ı doğrudan burada tutuyoruz, _mediaPage ile senkron
   final PageController _mediaPager = PageController();
   int _mediaPage = 0;
@@ -114,6 +125,22 @@ class _NewPostScreenState extends State<NewPostScreen>
   double       _uploadProgress = 0;
   bool         _isSubmitting   = false;
   bool         _ocrLoading     = false;
+
+  // ── Konum koordinatları (harita pin ile ayarlandığında dolu, opsiyonel) ────
+  double? _konumLat;
+  double? _konumLng;
+  bool    _gpsLoading = false;
+
+  // ── Validasyon hataları ───────────────────────────────────────────────────
+  bool _konumError    = false;
+  bool _aciklamaError = false;
+  bool _fiyatError    = false;
+
+  // ── Reklam ────────────────────────────────────────────────────────────────
+  static final _adUnitId = Platform.isIOS
+      ? 'ca-app-pub-6471838151370976/3307233929'
+      : 'ca-app-pub-6471838151370976/8647190518';
+  InterstitialAd? _interstitialAd;
   String?      _ocrResult;
 
   bool get _isEdit => widget.editPostId != null;
@@ -135,10 +162,17 @@ class _NewPostScreenState extends State<NewPostScreen>
     _stepFade = CurvedAnimation(parent: _stepAnim, curve: Curves.easeOut);
     _stepAnim.value = 1.0;
     if (_isEdit) _loadEdit();
+    _loadInterstitialAd();
+    _konumCtrl.addListener(_clearKonumError);
+    _aciklamaCtrl.addListener(_clearAciklamaError);
+    _fiyatCtrl.addListener(_clearFiyatError);
   }
 
   @override
   void dispose() {
+    _konumCtrl.removeListener(_clearKonumError);
+    _aciklamaCtrl.removeListener(_clearAciklamaError);
+    _fiyatCtrl.removeListener(_clearFiyatError);
     _stepAnim.dispose();
     _mediaPager.dispose();
     _konumCtrl.dispose();
@@ -147,7 +181,43 @@ class _NewPostScreenState extends State<NewPostScreen>
     _etiketCtrl.dispose();
     _sahipCtrl.dispose();
     _ocr.dispose();
+    _interstitialAd?.dispose();
     super.dispose();
+  }
+
+  void _clearKonumError()    { if (_konumError    && _konumCtrl.text.trim().isNotEmpty)    setState(() => _konumError    = false); }
+  void _clearAciklamaError() { if (_aciklamaError && _aciklamaCtrl.text.trim().isNotEmpty) setState(() => _aciklamaError = false); }
+  void _clearFiyatError()    { if (_fiyatError    && _fiyatCtrl.text.trim().isNotEmpty)    setState(() => _fiyatError    = false); }
+
+  // ── Reklam Yükleme ────────────────────────────────────────────────────────
+  void _loadInterstitialAd() {
+    InterstitialAd.load(
+      adUnitId: _adUnitId,
+      request: const AdRequest(),
+      adLoadCallback: InterstitialAdLoadCallback(
+        onAdLoaded: (ad) => _interstitialAd = ad,
+        onAdFailedToLoad: (_) => _interstitialAd = null,
+      ),
+    );
+  }
+
+  Future<void> _showAdThenPop() async {
+    if (_interstitialAd == null) {
+      if (mounted) Navigator.pop(context);
+      return;
+    }
+    _interstitialAd!.fullScreenContentCallback = FullScreenContentCallback(
+      onAdDismissedFullScreenContent: (ad) {
+        ad.dispose();
+        if (mounted) Navigator.pop(context);
+      },
+      onAdFailedToShowFullScreenContent: (ad, _) {
+        ad.dispose();
+        if (mounted) Navigator.pop(context);
+      },
+    );
+    await _interstitialAd!.show();
+    _interstitialAd = null;
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -177,7 +247,7 @@ class _NewPostScreenState extends State<NewPostScreen>
   }
 
   bool _validateStep0() {
-    if (_mediaTypes.where((t) => t == 'image').isEmpty) {
+    if (_mediaTypes.where((t) => t == 'image' || t == 'image_url').isEmpty) {
       _snack('Lütfen en az bir fotoğraf ekleyin.');
       return false;
     }
@@ -221,10 +291,18 @@ class _NewPostScreenState extends State<NewPostScreen>
   }
 
   void _deleteMedia(int idx) {
-    if (_mediaTypes[idx] == 'video') {
+    final type = _mediaTypes[idx];
+    if (type == 'video') {
       final vi = _mediaTypes.take(idx).where((t) => t == 'video').length;
       if (vi < _videoFiles.length) _videoFiles.removeAt(vi);
       if (vi < _thumbFiles.length) _thumbFiles.removeAt(vi);
+    } else if (type == 'video_url') {
+      final vi = _mediaTypes.take(idx).where((t) => t == 'video_url').length;
+      if (vi < _existingVideoUrls.length) _existingVideoUrls.removeAt(vi);
+      if (vi < _existingThumbUrls.length) _existingThumbUrls.removeAt(vi);
+    } else if (type == 'image_url') {
+      final ii = _mediaTypes.take(idx).where((t) => t == 'image_url').length;
+      if (ii < _existingImageUrls.length) _existingImageUrls.removeAt(ii);
     } else {
       final ii = _mediaTypes.take(idx).where((t) => t == 'image').length;
       if (ii < _imageFiles.length) _imageFiles.removeAt(ii);
@@ -270,10 +348,18 @@ class _NewPostScreenState extends State<NewPostScreen>
 
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
-    if (_konumCtrl.text.trim().isEmpty)    { _snack('Konum gerekli'); return; }
-    if (_aciklamaCtrl.text.trim().isEmpty) { _snack('Açıklama gerekli'); return; }
-    if (_postType == PostTypeEnum.ikinciEl && _fiyatCtrl.text.trim().isEmpty) {
-      _snack('Fiyat gerekli');
+
+    final konumBos    = _konumCtrl.text.trim().isEmpty;
+    final aciklamaBos = _aciklamaCtrl.text.trim().isEmpty;
+    final fiyatBos    = _postType == PostTypeEnum.ikinciEl && _fiyatCtrl.text.trim().isEmpty;
+
+    if (konumBos || aciklamaBos || fiyatBos) {
+      setState(() {
+        _konumError    = konumBos;
+        _aciklamaError = aciklamaBos;
+        _fiyatError    = fiyatBos;
+      });
+      _snack('Lütfen zorunlu alanları doldurun.');
       return;
     }
 
@@ -290,15 +376,20 @@ class _NewPostScreenState extends State<NewPostScreen>
 
       if (_isEdit) {
         await _uploader.updatePost(
-          postId:         widget.editPostId!,
-          konum:          _konumCtrl.text.trim(),
-          fiyat:          _fiyatCtrl.text.trim().isEmpty ? '-' : _fiyatCtrl.text.trim(),
-          aciklama:       _aciklamaCtrl.text.trim(),
-          kategori:       _category ?? '',
-          altKategori:    _subCategory ?? '',
-          imageFiles:     _imageFiles,
-          videoFiles:     _videoFiles,
-          thumbnailFiles: _thumbFiles,
+          postId:             widget.editPostId!,
+          konum:              _konumCtrl.text.trim(),
+          konumLat:           _konumLat,
+          konumLng:           _konumLng,
+          fiyat:              _fiyatCtrl.text.trim().isEmpty ? '-' : _fiyatCtrl.text.trim(),
+          aciklama:           _aciklamaCtrl.text.trim(),
+          kategori:           _category ?? '',
+          altKategori:        _subCategory ?? '',
+          imageFiles:         _imageFiles,
+          videoFiles:         _videoFiles,
+          thumbnailFiles:     _thumbFiles,
+          existingImageUrls:  _existingImageUrls,
+          existingVideoUrls:  _existingVideoUrls,
+          existingThumbUrls:  _existingThumbUrls,
           onProgress: (p) => setState(() => _uploadProgress = p),
         );
         gecerliPostId = widget.editPostId!;
@@ -306,6 +397,8 @@ class _NewPostScreenState extends State<NewPostScreen>
         gecerliPostId = await _uploader.publishPost(
           paylasimTuru:    _postTypeString,
           konum:           _konumCtrl.text.trim(),
+          konumLat:        _konumLat,
+          konumLng:        _konumLng,
           fiyat:           _fiyatCtrl.text.trim().isEmpty ? '-' : _fiyatCtrl.text.trim(),
           aciklama:        _aciklamaCtrl.text.trim(),
           kategori:        _category ?? '',
@@ -340,9 +433,24 @@ class _NewPostScreenState extends State<NewPostScreen>
         } catch (_) {}
       }
 
+      // Admin hesabından kayıp eşya ilanını chat mesajı olarak gönder
+      if (!_isEdit && _postType == PostTypeEnum.kayipEsya && gecerliPostId.isNotEmpty) {
+        try {
+          await _uploader.sendKayipEsyaAdminMessage(
+            postOwnerId          : _auth.currentUser?.uid ?? '',
+            postId               : gecerliPostId,
+            firstImageUrl        : null,
+            aciklama             : _aciklamaCtrl.text.trim(),
+            kayipEsyaSahibiAdi   : _sahipCtrl.text.trim().isEmpty
+                ? null
+                : _sahipCtrl.text.trim(),
+          );
+        } catch (_) {}
+      }
+
       if (mounted) {
         _snack('İlan başarıyla yayınlandı! 🎉');
-        Navigator.pop(context);
+        await _showAdThenPop();
       }
     } catch (e) {
       if (mounted) {
@@ -359,15 +467,70 @@ class _NewPostScreenState extends State<NewPostScreen>
   Future<void> _loadEdit() async {
     final data = await _uploader.fetchPostForEdit(widget.editPostId!);
     if (data == null || !mounted) return;
+
+    final imgs   = (data['resimler']   as List?)?.map((e) => e.toString()).toList() ?? [];
+    final vids   = (data['videolar']   as List?)?.map((e) => e.toString()).toList() ?? [];
+    final thumbs = (data['video_resim'] as List?)?.map((e) => e.toString()).toList() ?? [];
+
     setState(() {
       _konumCtrl.text    = data['konum']    ?? '';
       _fiyatCtrl.text    = data['fiyat']    ?? '';
       _aciklamaCtrl.text = data['aciklama'] ?? '';
       _category          = data['kategori'];
       _subCategory       = data['altKategori'];
+      _konumLat          = (data['konumLat'] as num?)?.toDouble();
+      _konumLng          = (data['konumLng'] as num?)?.toDouble();
       final tags = data['etiketler'] as List?;
       if (tags != null) _etiketCtrl.text = tags.join(', ');
+
+      // Mevcut resimler
+      _existingImageUrls.addAll(imgs);
+      for (final url in imgs) {
+        _previewPaths.add(url);
+        _mediaTypes.add('image_url');
+      }
+      // Mevcut videolar + thumbnail'lar
+      _existingVideoUrls.addAll(vids);
+      _existingThumbUrls.addAll(thumbs);
+      for (final url in vids) {
+        _previewPaths.add(url);
+        _mediaTypes.add('video_url');
+      }
     });
+  }
+
+  // GPS ile sadece koordinat al — konum text field'ına YAZMA
+  Future<void> _getGpsPin(BuildContext ctx) async {
+    setState(() => _gpsLoading = true);
+    HapticFeedback.lightImpact();
+    final result = await LocationService.instance.getCurrentLocation();
+    if (!mounted) return;
+    setState(() => _gpsLoading = false);
+    if (result == null) {
+      _snack('Konum alınamadı. Konum servislerinin açık olduğundan emin olun.');
+      return;
+    }
+    setState(() { _konumLat = result.lat; _konumLng = result.lng; });
+    HapticFeedback.mediumImpact();
+  }
+
+  // Harita ekranını aç — kullanıcı haritada pin seçer — text field'a YAZMA
+  Future<void> _openMapPicker(BuildContext ctx) async {
+    final initial = (_konumLat != null && _konumLng != null)
+        ? LatLng(_konumLat!, _konumLng!)
+        : null;
+    final result = await Navigator.push<LatLng>(
+      ctx,
+      MaterialPageRoute(
+        builder: (_) => MapPickerScreen(
+          initialPosition: initial,
+          isKayipEsya: _postType == PostTypeEnum.kayipEsya,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() { _konumLat = result.latitude; _konumLng = result.longitude; });
+    HapticFeedback.mediumImpact();
   }
 
   void _snack(String msg) {
@@ -402,7 +565,7 @@ class _NewPostScreenState extends State<NewPostScreen>
                 child: _buildCurrentStep(),
               ),
             ),
-            RepaintBoundary(child: _buildBottomBar()),
+            RepaintBoundary(child: _BottomBar(state: this)),
           ],
         ),
       ),
@@ -493,17 +656,30 @@ class _NewPostScreenState extends State<NewPostScreen>
     };
   }
 
-  // ── Alt Bar ───────────────────────────────────────────────────────────────
-  Widget _buildBottomBar() {
-    final isLast = _step == 2;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  _BottomBar — bağımsız widget; sadece o rebuild olur, form adımları etkilenmez
+// ─────────────────────────────────────────────────────────────────────────────
+class _BottomBar extends StatelessWidget {
+  const _BottomBar({required this.state});
+  final _NewPostScreenState state;
+
+  @override
+  Widget build(BuildContext context) {
+    // MediaQuery.paddingOf → sadece safe-area değişince rebuild olur,
+    // klavye açılınca (viewInsets değişimi) bu widget'ı tetiklemez.
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final isLast    = state._step == 2;
+
     return Container(
       color: const Color(0xFFF4F6FA),
-      padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.of(context).padding.bottom + 16),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPad + 16),
       child: Row(
         children: [
-          if (_step > 0) ...[
+          if (state._step > 0) ...[
             GestureDetector(
-              onTap: _goBack,
+              onTap: state._goBack,
               child: Container(
                 width: 52, height: 52,
                 decoration: BoxDecoration(
@@ -511,39 +687,67 @@ class _NewPostScreenState extends State<NewPostScreen>
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(color: const Color(0xFFE2E8F0), width: 1.5),
                 ),
-                child: const Icon(Icons.arrow_back_ios_new_rounded, size: 18, color: Color(0xFF475569)),
+                child: const Icon(Icons.arrow_back_ios_new_rounded,
+                    size: 18, color: Color(0xFF475569)),
               ),
             ),
             const SizedBox(width: 12),
           ],
           Expanded(
             child: GestureDetector(
-              onTap: _isSubmitting ? null : (isLast ? _submit : _goNext),
+              onTap: state._isSubmitting
+                  ? null
+                  : (isLast ? state._submit : state._goNext),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 height: 52,
                 decoration: BoxDecoration(
-                  gradient: _isSubmitting ? null
-                      : const LinearGradient(colors: [Color(0xFF4F46E5), Color(0xFF7C3AED)], begin: Alignment.topLeft, end: Alignment.bottomRight),
-                  color: _isSubmitting ? const Color(0xFFE2E8F0) : null,
+                  gradient: state._isSubmitting
+                      ? null
+                      : const LinearGradient(
+                          colors: [Color(0xFF4F46E5), Color(0xFF7C3AED)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight),
+                  color: state._isSubmitting ? const Color(0xFFE2E8F0) : null,
                   borderRadius: BorderRadius.circular(16),
-                  boxShadow: _isSubmitting ? null : [
-                    BoxShadow(color: const Color(0xFF6366F1).withOpacity(0.4), blurRadius: 16, offset: const Offset(0, 6)),
-                  ],
+                  boxShadow: state._isSubmitting
+                      ? null
+                      : [
+                          BoxShadow(
+                              color: const Color(0xFF6366F1).withValues(alpha: 0.4),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6)),
+                        ],
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    if (_isSubmitting)
-                      const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
+                    if (state._isSubmitting)
+                      const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                              color: Colors.white, strokeWidth: 2.5))
                     else
-                      Icon(isLast ? Icons.send_rounded : Icons.arrow_forward_rounded, color: Colors.white, size: 20),
+                      Icon(
+                          isLast
+                              ? Icons.send_rounded
+                              : Icons.arrow_forward_rounded,
+                          color: Colors.white,
+                          size: 20),
                     const SizedBox(width: 10),
                     Text(
-                      _isSubmitting ? 'Yayınlanıyor...' : isLast ? 'İlanı Yayınla' : 'Devam Et',
+                      state._isSubmitting
+                          ? 'Yayınlanıyor...'
+                          : isLast
+                              ? 'İlanı Yayınla'
+                              : 'Devam Et',
                       style: TextStyle(
-                        color: _isSubmitting ? const Color(0xFF94A3B8) : Colors.white,
-                        fontSize: 15, fontWeight: FontWeight.w800,
+                        color: state._isSubmitting
+                            ? const Color(0xFF94A3B8)
+                            : Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ],
@@ -653,14 +857,23 @@ class _MediaStageState extends State<_MediaStage> {
                       itemBuilder: (_, i) => Stack(
                         fit: StackFit.expand,
                         children: [
-                          // FIX: cacheWidth ile decode maliyeti azaltıldı
-                          Image.file(
-                            File(s._previewPaths[i]),
-                            fit: BoxFit.cover,
-                            cacheWidth: 900,
-                            gaplessPlayback: true, // PERF: görüntü geçişinde titreme önlenir
-                          ),
-                          if (s._mediaTypes[i] == 'video')
+                          if (s._previewPaths[i].startsWith('http'))
+                            CachedNetworkImage(
+                              imageUrl     : s._previewPaths[i],
+                              memCacheWidth: 900,
+                              fit          : BoxFit.cover,
+                              placeholder  : (_, __) => const Center(
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
+                              ),
+                            )
+                          else
+                            Image.file(
+                              File(s._previewPaths[i]),
+                              fit: BoxFit.cover,
+                              cacheWidth: 900,
+                              gaplessPlayback: true,
+                            ),
+                          if (s._mediaTypes[i] == 'video' || s._mediaTypes[i] == 'video_url')
                             const ColoredBox(
                               color: Colors.black38,
                               child: Center(child: Icon(Icons.play_circle_fill_rounded, color: Colors.white, size: 60)),
@@ -1127,8 +1340,11 @@ class _Step2 extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // viewInsetsOf: sadece bu widget'ı etkiler, üst state'i tetiklemez
+    final keyboardH = MediaQuery.viewInsetsOf(context).bottom;
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.fromLTRB(20, 24, 20, keyboardH + 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1171,15 +1387,9 @@ class _Step2 extends StatelessWidget {
             title: 'Bilgiler',
             child: Column(
               children: [
-                // FIX: const kaldırıldı — runtime TextEditingController geçiliyor
-                _PremiumField(
-                  ctrl: state._konumCtrl,
-                  hint: 'Konum (ör: ETÜ Mühendislik Fakültesi)',
-                  icon: Icons.location_on_outlined,
-                ),
+                RepaintBoundary(child: _LocationSection(state: state)),
                 if (state._postType == PostTypeEnum.ikinciEl) ...[
                   const SizedBox(height: 12),
-                  // FIX: inputFormatters List runtime nesnesi, const olmaz
                   _PremiumField(
                     ctrl: state._fiyatCtrl,
                     hint: 'Fiyat',
@@ -1190,6 +1400,7 @@ class _Step2 extends StatelessWidget {
                     ],
                     prefixText: '₺ ',
                     accentColor: const Color(0xFF10B981),
+                    isError: state._fiyatError,
                   ),
                 ],
                 const SizedBox(height: 12),
@@ -1198,19 +1409,38 @@ class _Step2 extends StatelessWidget {
                   maxLines: 4,
                   maxLength: 350,
                   style: const TextStyle(fontSize: 14, color: Color(0xFF1E1B4B)),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'Açıklama (ne kadar detaylı, o kadar iyi)',
-                    hintStyle: TextStyle(color: Color(0xFFCBD5E1), fontSize: 14),
+                    hintStyle: TextStyle(
+                        color: state._aciklamaError
+                            ? const Color(0xFFEF4444).withValues(alpha: 0.6)
+                            : const Color(0xFFCBD5E1),
+                        fontSize: 14),
                     prefixIcon: Padding(
-                      padding: EdgeInsets.only(bottom: 60),
-                      child: Icon(Icons.notes_rounded, size: 20, color: Color(0xFFCBD5E1)),
+                      padding: const EdgeInsets.only(bottom: 60),
+                      child: Icon(Icons.notes_rounded, size: 20,
+                          color: state._aciklamaError
+                              ? const Color(0xFFEF4444)
+                              : const Color(0xFFCBD5E1)),
                     ),
                     filled: true,
-                    fillColor: Color(0xFFF8FAFC),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(14)), borderSide: BorderSide.none),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(14)), borderSide: BorderSide(color: Color(0xFFE2E8F0))),
-                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(14)), borderSide: BorderSide(color: Color(0xFF6366F1), width: 2)),
-                    counterStyle: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
+                    fillColor: state._aciklamaError
+                        ? const Color(0xFFFFF1F2)
+                        : const Color(0xFFF8FAFC),
+                    border: const OutlineInputBorder(
+                        borderRadius: BorderRadius.all(Radius.circular(14)),
+                        borderSide: BorderSide.none),
+                    enabledBorder: OutlineInputBorder(
+                        borderRadius: const BorderRadius.all(Radius.circular(14)),
+                        borderSide: BorderSide(
+                            color: state._aciklamaError
+                                ? const Color(0xFFEF4444)
+                                : const Color(0xFFE2E8F0),
+                            width: state._aciklamaError ? 2 : 1)),
+                    focusedBorder: const OutlineInputBorder(
+                        borderRadius: BorderRadius.all(Radius.circular(14)),
+                        borderSide: BorderSide(color: Color(0xFF6366F1), width: 2)),
+                    counterStyle: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1308,6 +1538,7 @@ class _PremiumField extends StatelessWidget {
     this.capitalize = TextCapitalization.none,
     this.prefixText,
     this.accentColor = const Color(0xFF6366F1),
+    this.isError = false,
   });
 
   final TextEditingController ctrl;
@@ -1318,6 +1549,7 @@ class _PremiumField extends StatelessWidget {
   final TextCapitalization capitalize;
   final String? prefixText;
   final Color accentColor;
+  final bool isError;
 
   @override
   Widget build(BuildContext context) {
@@ -1330,15 +1562,368 @@ class _PremiumField extends StatelessWidget {
       decoration: InputDecoration(
         hintText: hint,
         prefixText: prefixText,
-        prefixIcon: Icon(icon, size: 20, color: const Color(0xFFCBD5E1)),
-        hintStyle: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 14),
+        prefixIcon: Icon(icon, size: 20,
+            color: isError ? const Color(0xFFEF4444) : const Color(0xFFCBD5E1)),
+        hintStyle: TextStyle(
+            color: isError
+                ? const Color(0xFFEF4444).withValues(alpha: 0.6)
+                : const Color(0xFFCBD5E1),
+            fontSize: 14),
         filled: true,
-        fillColor: const Color(0xFFF8FAFC),
+        fillColor: isError ? const Color(0xFFFFF1F2) : const Color(0xFFF8FAFC),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(
+                color: isError ? const Color(0xFFEF4444) : const Color(0xFFE2E8F0),
+                width: isError ? 2 : 1)),
         focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: accentColor, width: 2)),
         contentPadding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
       ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  _LocationSection
+//  Üst: zorunlu konum text field + sık kullanılan yerler chips
+//  Alt: opsiyonel harita pin bölümü (GPS veya haritadan seç)
+// ═════════════════════════════════════════════════════════════════════════════
+
+// Sık kullanılan Erzurum kampüs konumları — sadece text field'ı doldurur
+const _kPopularSpots = [
+  ('ETÜ Kampüs',      'ETÜ Ana Kampüs'),
+  ('ETÜ Kütüphane',   'ETÜ Kütüphane'),
+  ('ETÜ Yemekhane',   'ETÜ Yemekhane'),
+  ('ATA Üni.',        'Atatürk Üniversitesi Kampüsü'),
+  ('ATA Kütüphane',   'ATA Üni. Kütüphane'),
+  ('Erzurum Merkez',  'Erzurum Şehir Merkezi'),
+];
+
+class _LocationSection extends StatelessWidget {
+  const _LocationSection({required this.state});
+  final _NewPostScreenState state;
+
+  bool get _isKayip => state._postType == PostTypeEnum.kayipEsya;
+
+  Color get _accent => _isKayip
+      ? const Color(0xFFF59E0B)
+      : const Color(0xFF6366F1);
+
+  List<Color> get _gradient => _isKayip
+      ? [const Color(0xFFF59E0B), const Color(0xFFEF4444)]
+      : [const Color(0xFF4F46E5), const Color(0xFF7C3AED)];
+
+  @override
+  Widget build(BuildContext context) {
+    final hasCoords = state._konumLat != null && state._konumLng != null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+
+        // ── 1. Konum text field (ZORUNlU, elle girilir) ─────────────────────
+        TextFormField(
+          controller: state._konumCtrl,
+          textCapitalization: TextCapitalization.sentences,
+          style: const TextStyle(
+              fontSize: 14,
+              color: Color(0xFF1E1B4B),
+              fontWeight: FontWeight.w500),
+          decoration: InputDecoration(
+            hintText: _isKayip
+                ? 'Kayıp konumu yaz (ör: ETÜ Kütüphane 3. Kat)'
+                : 'Konum yaz (ör: ETÜ Mühendislik Fakültesi)',
+            prefixIcon: Icon(Icons.location_on_outlined,
+                size: 20,
+                color: state._konumError
+                    ? const Color(0xFFEF4444)
+                    : const Color(0xFFCBD5E1)),
+            hintStyle: TextStyle(
+                color: state._konumError
+                    ? const Color(0xFFEF4444).withValues(alpha: 0.6)
+                    : const Color(0xFFCBD5E1),
+                fontSize: 13),
+            filled: true,
+            fillColor: state._konumError
+                ? const Color(0xFFFFF1F2)
+                : const Color(0xFFF8FAFC),
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(
+                    color: state._konumError
+                        ? const Color(0xFFEF4444)
+                        : const Color(0xFFE2E8F0),
+                    width: state._konumError ? 2 : 1)),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: _accent, width: 2)),
+            contentPadding:
+                const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+          ),
+        ),
+
+        // ── 2. Sık kullanılan konumlar (text field'ı doldurur) ───────────────
+        const SizedBox(height: 10),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          child: Row(
+            children: _kPopularSpots.map((spot) {
+              final isSelected = state._konumCtrl.text == spot.$2;
+              return GestureDetector(
+                onTap: () => state.setState(
+                    () => state._konumCtrl.text = spot.$2),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: isSelected ? _accent : Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isSelected
+                          ? Colors.transparent
+                          : const Color(0xFFE2E8F0),
+                    ),
+                    boxShadow: isSelected
+                        ? [BoxShadow(
+                            color: _accent.withValues(alpha: 0.35),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3))]
+                        : [const BoxShadow(
+                            color: Color(0x0A000000),
+                            blurRadius: 4,
+                            offset: Offset(0, 2))],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.place_rounded,
+                          size: 12,
+                          color: isSelected
+                              ? Colors.white
+                              : _accent),
+                      const SizedBox(width: 4),
+                      Text(spot.$1,
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isSelected
+                                  ? Colors.white
+                                  : const Color(0xFF334155))),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+
+        // ── Ayırıcı ─────────────────────────────────────────────────────────
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            const Expanded(child: Divider(color: Color(0xFFE2E8F0))),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                children: const [
+                  Icon(Icons.map_outlined, size: 12,
+                      color: Color(0xFF94A3B8)),
+                  SizedBox(width: 5),
+                  Text('Harita Konumu (opsiyonel)',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF94A3B8))),
+                ],
+              ),
+            ),
+            const Expanded(child: Divider(color: Color(0xFFE2E8F0))),
+          ],
+        ),
+        const SizedBox(height: 12),
+
+        // ── 3. GPS + Harita picker butonları ────────────────────────────────
+        Row(
+          children: [
+            // GPS ile İşaretle
+            Expanded(
+              child: GestureDetector(
+                onTap: state._gpsLoading
+                    ? null
+                    : () => state._getGpsPin(context),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Color(0x08000000),
+                          blurRadius: 6,
+                          offset: Offset(0, 2))
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (state._gpsLoading)
+                        SizedBox(
+                          width: 14, height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: _accent),
+                        )
+                      else
+                        Icon(Icons.my_location_rounded,
+                            size: 15, color: _accent),
+                      const SizedBox(width: 6),
+                      Text(
+                          state._gpsLoading
+                              ? 'Alınıyor...'
+                              : 'Konumumu Al',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: _accent)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+
+            // Haritadan Seç
+            Expanded(
+              child: GestureDetector(
+                onTap: () => state._openMapPicker(context),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                        colors: _gradient,
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                          color: _gradient.first.withValues(alpha: 0.38),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4))
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.map_rounded,
+                          size: 15, color: Colors.white),
+                      SizedBox(width: 6),
+                      Text('Haritadan Seç',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+
+        // ── 4. Koordinat chip (harita pin ayarlandıysa gösterilir) ──────────
+        if (hasCoords) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(8),
+                  border:
+                      Border.all(color: const Color(0xFF6EE7B7)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.check_circle_rounded,
+                        size: 13, color: Color(0xFF10B981)),
+                    const SizedBox(width: 5),
+                    const Icon(Icons.gps_fixed_rounded,
+                        size: 11, color: Color(0xFF10B981)),
+                    const SizedBox(width: 4),
+                    Text(
+                      '${state._konumLat!.toStringAsFixed(4)}°N, '
+                      '${state._konumLng!.toStringAsFixed(4)}°E',
+                      style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF065F46)),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => state.setState(() {
+                  state._konumLat = null;
+                  state._konumLng = null;
+                }),
+                child: Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Icon(Icons.close_rounded,
+                      size: 13, color: Color(0xFFEF4444)),
+                ),
+              ),
+            ],
+          ),
+        ],
+
+        // ── Kayıp eşya ipucu ─────────────────────────────────────────────────
+        if (_isKayip) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Row(
+              children: const [
+                Icon(Icons.tips_and_updates_rounded,
+                    size: 15, color: Color(0xFFD97706)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Harita konumu ayarlarsan eşyayı kaybeden kişi çok daha rahat yerini bulabilir.',
+                    style: TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFF92400E),
+                        height: 1.4),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

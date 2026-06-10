@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:flutter/material.dart';
 
@@ -138,23 +139,14 @@ class _NetworkImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // TODO: CachedNetworkImage ile değiştir:
-    // return CachedNetworkImage(
-    //   imageUrl: url,
-    //   fit: fit,
-    //   placeholder: (_, __) => const _ImagePlaceholder(),
-    //   errorWidget: (_, __, ___) => const _ImageError(),
-    //   cacheManager: DefaultCacheManager(),
-    //   fadeInDuration: const Duration(milliseconds: 200),
-    // );
-
     if (url.startsWith('http')) {
-      return Image.network(
-        url,
-        fit: fit,
-        loadingBuilder: (_, child, progress) =>
-            progress == null ? child : const _ImagePlaceholder(),
-        errorBuilder: (_, __, ___) => const _ImageError(),
+      return CachedNetworkImage(
+        imageUrl      : url,
+        fit           : fit,
+        memCacheWidth : 800, // feed kartı için ~400 mantıksal px × 2× retina; decode ~15× hızlanır
+        fadeInDuration: const Duration(milliseconds: 250),
+        placeholder   : (_, __) => const _ImagePlaceholder(),
+        errorWidget   : (_, __, ___) => const _ImageError(),
       );
     }
     return const _ImagePlaceholder();
