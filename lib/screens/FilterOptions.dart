@@ -13,6 +13,44 @@ abstract final class PostType {
   static const String ikinciEl  = 'İkinci El Eşya';
   static const String kayipEsya = 'Kayıp Eşya';
   static const String bagis     = 'Bağış';
+
+  static PostTypeEnum toEnum(String? deger) => switch (deger) {
+    kayipEsya => PostTypeEnum.kayipEsya,
+    bagis     => PostTypeEnum.bagis,
+    _         => PostTypeEnum.ikinciEl,
+  };
+
+  static String fromEnum(PostTypeEnum t) => switch (t) {
+    PostTypeEnum.ikinciEl  => ikinciEl,
+    PostTypeEnum.kayipEsya => kayipEsya,
+    PostTypeEnum.bagis     => bagis,
+  };
+}
+
+/// Kayıp eşya ilanının yönü — Firestore'daki 'kayipTuru' alanı.
+/// Eski ilanlarda bu alan yoktur (null): o zaman genel "Kayıp Eşya" gösterilir.
+abstract final class KayipTuru {
+  /// Eşyayı buldum, sahibini arıyorum.
+  static const String buldum = 'buldum';
+
+  /// Eşyamı kaybettim, arıyorum.
+  static const String kaybettim = 'kaybettim';
+}
+
+/// İlanın yaşam döngüsü — Firestore'daki 'durum' alanı.
+/// Alan yoksa (eski ilanlar) 'aktif' kabul edilir.
+///
+///   aktif ⇄ tamamlandi
+///
+/// "Tamamlandı" ilanın amacına ulaştığı andır; ekranda türüne göre
+/// "Satıldı", "Teslim Edildi", "Sahibine Ulaştı" ya da "Bulundu" yazar
+/// (bkz. IlanMetinleri.tamamlandiEtiketi). Tamamlanan ilan akıştan kalkar,
+/// sahibinin profilinde rozetiyle kalır ve yeniden yayına alınabilir.
+abstract final class IlanDurumu {
+  static const String aktif = 'aktif';
+  static const String tamamlandi = 'tamamlandi';
+
+  static bool tamamlandiMi(String? durum) => durum == tamamlandi;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

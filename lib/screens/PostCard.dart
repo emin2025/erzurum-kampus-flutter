@@ -1,4 +1,7 @@
 
+import 'dart:async';
+
+import 'package:erzurum_kampus/core/ilan_metinleri.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/FullscreenVideoScreen.dart';
 import 'package:erzurum_kampus/screens/ImageDetailScreen.dart';
@@ -10,7 +13,10 @@ import 'package:erzurum_kampus/screens/PostOptionsBottomSheet.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/screens/VideoPagerState.dart';
 import 'package:erzurum_kampus/screens/VideoPlayerManager.dart';
+import 'package:erzurum_kampus/services/ilan_olaylari.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/ilan_durum_akisi.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:erzurum_kampus/screens/MapViewScreen.dart';
@@ -64,6 +70,9 @@ class _PostCardState extends State<PostCard>
 
   final GlobalKey<VideoPagerState> _videoPagerKey = GlobalKey();
 
+  /// Durum değişince (Satıldı ⇄ yeniden yayında) kart her ekranda güncellensin.
+  StreamSubscription<IlanOlayi>? _olayAboneligi;
+
   Post get _post => widget.post;
   String? get _uid => widget.currentUserId;
   bool get _isOwn => _uid != null && _uid == _post.userId;
@@ -93,10 +102,19 @@ class _PostCardState extends State<PostCard>
     _loadProfileImage();
     _loadUsername();
     _checkVideoAvailability();
+    _olayAboneligi = IlanOlaylari.akis.listen(_ilanOlayi);
+  }
+
+  void _ilanOlayi(IlanOlayi olay) {
+    if (!mounted || olay.postId != _post.documentId) return;
+    if (olay case IlanDegisti(:final durum?) when durum != _post.durum) {
+      setState(() => _post.durum = durum);
+    }
   }
 
   @override
   void dispose() {
+    _olayAboneligi?.cancel();
     _favAnimCtrl.dispose();
     if (_showingVideo && _post.documentId != null) {
       VideoPlayerManager.instance.clearActive(_post.documentId!);
@@ -158,10 +176,16 @@ class _PostCardState extends State<PostCard>
       );
       if (mounted) {
         setState(() => _isFavorite = yeni);
-        _snack(yeni ? 'Favorilere eklendi! ❤️' : 'Favorilerden kaldırıldı. ❤️‍🩹');
+        if (yeni) {
+          KampusToast.basari('Favorilere eklendi');
+        } else {
+          KampusToast.bilgi('Favorilerden kaldırıldı', ikon: Icons.heart_broken_rounded);
+        }
       }
     } catch (_) {
-      if (mounted) _snack('İşlem sırasında hata oluştu.');
+      if (mounted) {
+        KampusToast.hata('İşlem tamamlanamadı', mesaj: 'Bağlantını kontrol edip tekrar dener misin?');
+      }
     }
   }
 
@@ -182,7 +206,7 @@ class _PostCardState extends State<PostCard>
     if (!mounted) return;
     if (urls.isEmpty) {
       setState(() => _isLoadingVideo = false);
-      _snack('Bu ilanda video yok.');
+      KampusToast.bilgi('Bu ilanda video yok', mesaj: 'İlan sahibi yalnızca fotoğraf eklemiş.');
       return;
     }
     setState(() {
@@ -206,20 +230,23 @@ class _PostCardState extends State<PostCard>
   // ══════════════════════════════════════════════════════════════════════════
   //  NAVİGASYON
   // ══════════════════════════════════════════════════════════════════════════
-void _goChat({String? teklifMesaj}) {
-  if (_uid == null) { _guestUyari(); return; }
-  if (_isOwn) return;
-  Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(
-    hedefUserId: _post.userId ?? '',
-    kategori: _post.kategori,
-    teklifMesaj: teklifMesaj,
-    // EKSİK OLAN KISIMLAR BURASI:
-    teklifPostId: _post.documentId, 
-    teklifPostBaslik: _post.aciklama,
-    teklifPostResim: _post.gosterilecekResimler != null && _post.gosterilecekResimler!.isNotEmpty ? _post.gosterilecekResimler![0] : null,
-    teklifPostFiyat: _post.fiyat,
-  )));
-}
+  /// Sohbeti ilan kartıyla birlikte açar; karşı taraf hangi ilandan
+  /// yazıldığını görür. [teklifMesaj] yalnızca yazma alanına konur.
+  void _goChat({String? teklifMesaj}) {
+    if (_uid == null) { _guestUyari(); return; }
+    if (_isOwn) return;
+    Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(
+      hedefUserId: _post.userId ?? '',
+      kategori: _post.kategori,
+      teklifMesaj: teklifMesaj,
+      teklifPostId: _post.documentId,
+      teklifPostBaslik: _post.aciklama,
+      teklifPostResim: IlanMetinleri.kapakResmi(_post),
+      // Bağışta "Ücretsiz", kayıp eşyada fiyat yok, ikinci elde "1.500 ₺"
+      teklifPostFiyat: IlanMetinleri.sohbetFiyati(_post),
+      teklifPostTuru: _post.paylasimTuru,
+    )));
+  }
 
   void _goProfile() {
     if (_uid == null) { _guestUyari(); return; }
@@ -237,7 +264,7 @@ void _goChat({String? teklifMesaj}) {
         lat: post.konumLat!,
         lng: post.konumLng!,
         label: post.konum ?? 'Konum',
-        isKayipEsya: post.paylasimTuru == 'Kayıp Eşya',
+        isKayipEsya: post.isKayipEsya,
       ),
     ));
   }
@@ -269,41 +296,48 @@ void _goChat({String? teklifMesaj}) {
   }
 
   void _openOptions() {
+    // Silme, düzenleme ve durum değişikliği IlanOlaylari ile duyurulur;
+    // kartı gösteren liste kendini günceller.
     PostOptionsBottomSheet.show(
       context: context,
       postId: _post.documentId ?? '',
       isOwner: _isOwn,
       ownerId: _post.userId ?? '',
       kategori: _post.kategori,
+      postTitle: _post.aciklama,
+      paylasimTuru: _post.paylasimTuru,
+      kayipTuru: _post.kayipTuru,
+      durum: _post.durum,
     );
   }
 
-  void _guestUyari() {
-    _snack('Lütfen önce giriş yapın veya kayıt olun.');
-  }
-
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(msg)));
-  }
+  void _guestUyari() => KampusToast.bilgi(
+        'Önce giriş yapman gerekiyor',
+        mesaj: 'Giriş yaptıktan sonra mesaj atabilir ve ilanları favorilerine ekleyebilirsin.',
+      );
 
   // ══════════════════════════════════════════════════════════════════════════
   //  YARDIMCI
   // ══════════════════════════════════════════════════════════════════════════
 
-  String _priceLabel() {
-    if (_post.paylasimTuru == 'Bağış') return 'Ücretsiz';
-    if (_post.paylasimTuru == 'Kayıp Eşya') return 'Kayıp';
-    final f = _post.fiyat;
-    if (f == null || f.trim().isEmpty || f == '-') return '-';
-    return f.startsWith('₺') ? f : '${f.trim()} ₺';
+  /// Başkasının ilanında fiyat satırının sağındaki tek dokunuşluk aksiyon:
+  /// ikinci elde teklif, bağışta "istiyorum", kayıp eşyada yönüne göre mesaj.
+  ({String etiket, VoidCallback onTap})? get _aksiyon {
+    if (_isOwn || _post.tamamlandi) return null;
+    final post = _post;
+    if (post.isKayipEsya) {
+      final etiket = post.bulunanEsya
+          ? 'Bu Eşya Benim'
+          : post.kaybolanEsya
+              ? 'Gördüm, Yaz'
+              : 'İletişime Geç';
+      return (etiket: etiket, onTap: () => _goChat(teklifMesaj: IlanMetinleri.ilkMesaj(post)));
+    }
+    if (post.isBagis) {
+      return (etiket: 'İstiyorum', onTap: () => _goChat(teklifMesaj: IlanMetinleri.ilkMesaj(post)));
+    }
+    return (etiket: 'Teklif Ver', onTap: _openOffer);
   }
-
-  bool get _showFiyat =>
-      _post.paylasimTuru != 'Bağış' &&
-      _post.paylasimTuru != 'Kayıp Eşya';
 
   // _needsExpand artık LayoutBuilder içinde TextPainter ile hesaplanıyor
 
@@ -457,9 +491,8 @@ void _goChat({String? teklifMesaj}) {
 
   // ── Medya Alanı ──────────────────────────────────────────────────────────
   Widget _buildMediaSection() {
-    return Stack(
-      children: [
-        AnimatedSwitcher(
+    final tamamlandi = _post.tamamlandi;
+    final medya = AnimatedSwitcher(
           duration: const Duration(milliseconds: 300),
           child: _showingVideo
               ? VideoPager(
@@ -476,7 +509,23 @@ void _goChat({String? teklifMesaj}) {
                   onImageTap: _goImageDetail,
                   onVideoThumbnailTap: _toggleVideo,
                 ),
-        ),
+        );
+    return Stack(
+      children: [
+        // Tamamlanan ilanın fotoğrafı hafifçe solar: tek bakışta "artık yok".
+        if (tamamlandi && !_showingVideo)
+          ColorFiltered(colorFilter: ilanTamamlandiFiltresi, child: medya)
+        else
+          medya,
+        if (tamamlandi)
+          Positioned(
+            top: 12,
+            left: 12,
+            child: IlanTamamlandiRozeti(
+              etiket: IlanMetinleri.tamamlandiEtiketi(
+                  _post.paylasimTuru, _post.kayipTuru),
+            ),
+          ),
         if (_showVideoBtn)
           Positioned(
             bottom: 10,
@@ -581,6 +630,58 @@ void _goChat({String? teklifMesaj}) {
     );
   }
 
+  // ── Fiyat / durum ────────────────────────────────────────────────────────
+  // İkinci elde fiyat, bağışta "Ücretsiz", kayıp eşyada yönünü söyleyen rozet.
+  Widget _buildFiyatVeyaDurum() {
+    final post = _post;
+    if (post.isKayipEsya && post.tamamlandi) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: _DurumRozeti(
+          ikon: Icons.check_circle_rounded,
+          metin: IlanMetinleri.tamamlandiEtiketi(post.paylasimTuru, post.kayipTuru),
+        ),
+      );
+    }
+    if (post.isKayipEsya) {
+      final (IconData ikon, String metin) = post.bulunanEsya
+          ? (Icons.inventory_2_rounded, 'Bulundu · Sahibini arıyor')
+          : post.kaybolanEsya
+              ? (Icons.search_rounded, 'Kayıp · Aranıyor')
+              : (Icons.search_rounded, 'Kayıp Eşya');
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: _DurumRozeti(ikon: ikon, metin: metin),
+      );
+    }
+    final fiyat = post.isBagis ? 'Ücretsiz' : IlanMetinleri.fiyat(post.fiyat);
+    if (fiyat == null) {
+      return Text(
+        'Fiyat belirtilmedi',
+        style: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+          color: context.kcSub,
+        ),
+      );
+    }
+    // Satılan / teslim edilen ilanda fiyat soluk ve üstü çizili kalır.
+    final bitti = post.tamamlandi;
+    return Text(
+      fiyat,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 22,
+        fontWeight: FontWeight.w900,
+        color: bitti ? context.kcSub : AppColors.success,
+        decoration: bitti ? TextDecoration.lineThrough : null,
+        decorationColor: context.kcSub,
+        letterSpacing: -0.5,
+      ),
+    );
+  }
+
   // ── İçerik ───────────────────────────────────────────────────────────────
   Widget _buildContentSection() {
     return Padding(
@@ -588,53 +689,44 @@ void _goChat({String? teklifMesaj}) {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_showFiyat) ...[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Text(
-                    _priceLabel(),
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w900,
-                      color: AppColors.success,
-                      letterSpacing: -0.5,
+          // Fiyat / durum + tek dokunuşluk aksiyon (kendi ilanında aksiyon yok)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: _buildFiyatVeyaDurum()),
+              if (_aksiyon case final aksiyon?) ...[
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: aksiyon.onTap,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16, vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1976D2),
+                      borderRadius: BorderRadius.circular(10),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x301976D2),
+                          blurRadius: 8,
+                          offset: Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      aksiyon.etiket,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                 ),
-                if (!_isOwn)
-                  GestureDetector(
-                    onTap: _openOffer,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1976D2),
-                        borderRadius: BorderRadius.circular(10),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x301976D2),
-                            blurRadius: 8,
-                            offset: Offset(0, 3),
-                          ),
-                        ],
-                      ),
-                      child: const Text(
-                        'Teklif Ver',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ),
               ],
-            ),
-            const SizedBox(height: 8),
-          ],
+            ],
+          ),
+          const SizedBox(height: 8),
           // Açıklama — gerçek satır sayısına göre aç/kapat
           LayoutBuilder(
             builder: (ctx, constraints) {
@@ -730,12 +822,12 @@ void _goChat({String? teklifMesaj}) {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
-                          color: _post.paylasimTuru == 'Kayıp Eşya'
+                          color: _post.isKayipEsya
                               ? const Color(0xFFFFF7ED)
                               : const Color(0xFFEEF2FF),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                            color: _post.paylasimTuru == 'Kayıp Eşya'
+                            color: _post.isKayipEsya
                                 ? const Color(0xFFFDE68A)
                                 : const Color(0xFFC7D2FE),
                           ),
@@ -746,7 +838,7 @@ void _goChat({String? teklifMesaj}) {
                             Icon(
                               Icons.map_rounded,
                               size: 11,
-                              color: _post.paylasimTuru == 'Kayıp Eşya'
+                              color: _post.isKayipEsya
                                   ? const Color(0xFFD97706)
                                   : const Color(0xFF4F46E5),
                             ),
@@ -756,7 +848,7 @@ void _goChat({String? teklifMesaj}) {
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w700,
-                                color: _post.paylasimTuru == 'Kayıp Eşya'
+                                color: _post.isKayipEsya
                                     ? const Color(0xFFD97706)
                                     : const Color(0xFF4F46E5),
                               ),
@@ -769,6 +861,49 @@ void _goChat({String? teklifMesaj}) {
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Kayıp eşya durum rozeti ──────────────────────────────────────────────────
+// "Bulundu · Sahibini arıyor" / "Kayıp · Aranıyor": akışta tek bakışta yön.
+class _DurumRozeti extends StatelessWidget {
+  const _DurumRozeti({required this.ikon, required this.metin});
+  final IconData ikon;
+  final String metin;
+
+  @override
+  Widget build(BuildContext context) {
+    final koyu = context.isDark;
+    final renk = koyu ? AppColors.warning : AppColors.tagAmberText;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: koyu
+            ? AppColors.warning.withValues(alpha: 0.16)
+            : AppColors.tagAmberBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(ikon, size: 14, color: renk),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              metin,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: renk,
+              ),
+            ),
+          ),
         ],
       ),
     );

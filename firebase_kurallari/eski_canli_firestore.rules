@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // GENEL KURAL: Diğer tüm koleksiyonlar için geçerlidir.
+    // Herkes okuyabilir, sadece giriş yapan yazabilir.
+    match /{document=**} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+    
+    // KRİTİK İSTİSNA: OneSignal API Anahtarının bulunduğu yer
+    // Koleksiyon: 'onesignal_rest_api_key' , Döküman: 'key' (ve içindeki tüm alt yollar)
+    match /onesignal_rest_api_key/key/{rest_of_path=**} {
+      
+      // Herkesin okumasına izin verilir. (Uygulamanızın çalışması için gerekli)
+      allow read: if true;
+      
+      // KESİNLİKLE KİMSE (Giriş yapan kullanıcı dahil) YAZAMAZ, SİLEMEZ VEYA GÜNCELLEYEMEZ.
+      allow write: if false; 
+    }
+  }
+}    

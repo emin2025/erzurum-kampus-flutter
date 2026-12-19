@@ -1,8 +1,8 @@
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:erzurum_kampus/screens/InboxScreen.dart';
-import 'package:erzurum_kampus/screens/notes/ErisilebilirNotlarScreen.dart';
-import 'package:erzurum_kampus/screens/notes/NoteFeedScreen.dart';
+import 'package:erzurum_kampus/notlar/ekranlar/notlar_ekrani.dart';
+import 'package:erzurum_kampus/notlar/ekranlar/notlarim_ekrani.dart';
 import 'package:erzurum_kampus/screens/ProfilDuzenle.dart';
 import 'package:erzurum_kampus/screens/Sifre_Degisme_Ekrani.dart';
 import 'package:erzurum_kampus/screens/login_screen.dart';
@@ -13,6 +13,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:onesignal_flutter/onesignal_flutter.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../services/legal_service.dart';
 import '../services/theme_service.dart';
 import '../theme/app_colors.dart';
 
@@ -95,7 +96,7 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
     try {
       final doc = await _db.collection('users').doc(_currentUser!.uid).get();
       if (doc.exists && mounted) {
-        final data = doc.data() as Map<String, dynamic>?;
+        final data = doc.data();
         
         final ad = data?['ad'] as String?;
         final soyad = data?['soyad'] as String?;
@@ -272,7 +273,7 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
                         textSecondary: textSecondary,
                         onTap: () {
                           Navigator.pop(context);
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => const NoteFeedScreen()));
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => const NotlarEkrani()));
                         },
                       ),
                       _MenuRow(
@@ -282,7 +283,7 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
                         textSecondary: textSecondary,
                         onTap: () {
                           Navigator.pop(context);
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => const ErisilebilirNotlarScreen()));
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => const NotlarimEkrani(baslangic: 1)));
                         },
                       ),
                       _MenuRow(
@@ -397,6 +398,35 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
                           await launchUrl(uri, mode: LaunchMode.externalApplication);
                         }
                       },
+                    ),
+
+                    Divider(height: 24, color: borderColor),
+
+                    // ── YASAL ────────────────────────────────────────────
+                    _MenuRow(
+                      icon: Icons.privacy_tip_outlined,
+                      title: 'KVKK Aydınlatma Metni',
+                      textPrimary: textPrimary,
+                      textSecondary: textSecondary,
+                      onTap: openAydinlatmaMetni,
+                    ),
+                    _MenuRow(
+                      icon: Icons.gavel_rounded,
+                      title: 'Kullanıcı Sözleşmesi',
+                      textPrimary: textPrimary,
+                      textSecondary: textSecondary,
+                      onTap: () => showDialog(
+                        context: context,
+                        builder: (_) => const ContractDialog(),
+                      ),
+                    ),
+                    _MenuRow(
+                      icon: Icons.ads_click_rounded,
+                      title: 'Reklam Tercihleri',
+                      textPrimary: textPrimary,
+                      textSecondary: textSecondary,
+                      onTap: () =>
+                          AdConsentService.instance.showConsentDialog(context),
                     ),
 
                     Divider(height: 24, color: borderColor),

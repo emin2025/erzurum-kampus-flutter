@@ -1,0 +1,378 @@
+rules_version = '2';
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Erzurum Kampüs — Firestore güvenlik kuralları (2026-12-19)
+//
+//  Yayınlamak:  firebase deploy --only firestore:rules
+//  Geri dönmek: firebase_kurallari/eski_canli_firestore.rules içeriğini
+//               Console → Firestore → Kurallar'a yapıştırıp yayınla.
+//
+//  İlke: okuma için giriş şart; yazma yalnızca verinin sahibine açık.
+//  Uygulamanın başkasının belgesine yazdığı birkaç yer (beğeni / indirme /
+//  talep sayaçları, puanlama, sohbet gelen kutusu, not talebini karşılama,
+//  kayıp eşya duyurusu) yalnızca kendi alanlarıyla ve ±1 adımlarla açık.
+//  Kurallar alan listesi doğrulamaz: eski ve yeni uygulama sürümleri
+//  birlikte çalışsın diye kimlik ve sahiplik doğrulanır.
+// ═══════════════════════════════════════════════════════════════════════════
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Yardımcılar ──────────────────────────────────────────────────────────
+
+    function yoneticiUid() { return 'N5TiYfraLRZLTY7hrNUgHKT7t7O2'; }
+    function girisli() { return request.auth != null; }
+    function ben() { return request.auth.uid; }
+    function yonetici() { return girisli() && request.auth.uid == yoneticiUid(); }
+
+    function yeni() { return request.resource.data; }
+    function eski() { return resource.data; }
+
+    // Güncellemede yalnızca bu alanlar mı değişiyor?
+    function sadece(alanlar) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(alanlar);
+    }
+    function dokunmuyor(alanlar) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(alanlar);
+    }
+    // FieldValue.increment(+1) adımı
+    function birArtti(alan) {
+      return yeni().get(alan, 0) == eski().get(alan, 0) + 1;
+    }
+
+    function sohbetKimligi(a, b) { return a < b ? a + '_' + b : b + '_' + a; }
+    function katilimci(sohbetId) {
+      return girisli() && ben() in sohbetId.split('_');
+    }
+
+    // Kayıp eşya kartında (destek hesabı adına) gönderilebilen metinler:
+    // eski ve yeni uygulama sürümlerinin sabit cümleleri. Başka metinle
+    // "Kampüs Destek" adına mesaj atılamaz.
+    function kayipKartiMetinleri() {
+      return [
+        '📢 Üzerinde senin adın yazan bir eşya bulundu! Hemen ilana göz at.',
+        '📢 Adına kayıp eşya ilanı yayımlandı! Biri senin eşyanı bulmuş olabilir, hemen ilana göz at.'
+      ];
+    }
+
+    // ── Kullanıcılar ─────────────────────────────────────────────────────────
+
+    // Satıcı istatistikleri (puan, uyuşmazlık, uyarı) sunucuda hesaplanır
+    // (functions/index.js); kimse elle değiştiremez.
+    function guvenAlanlari() {
+      return ['degerlendirmeSayisi', 'degerlendirmeOrt', 'uyusmazlikSayisi', 'uyariVar'];
+    }
+
+    match /users/{uid} {
+      allow read: if girisli();
+      allow create: if girisli() && uid == ben();
+      allow update: if girisli() && (
+            (uid == ben() && dokunmuyor(guvenAlanlari()))
+         || yonetici());
+      allow delete: if girisli() && (uid == ben() || yonetici());
+
+      // Gelen kutusu: sahibi her şeyi yapar. Sohbetteki karşı taraf yalnızca
+      // kendi satırını (belge kimliği = kendi uid'i) günceller.
+      match /inbox/{diger} {
+        allow read, delete: if girisli() && (uid == ben() || yonetici());
+        allow create, update: if girisli() && (
+              uid == ben()
+           || (diger == ben() && yeni().otherUserId == ben())
+           || kayipGelenKutusu(uid, diger)
+           || yonetici());
+      }
+
+      match /blockedUsers/{engellenen} {
+        // Karşı taraf yalnızca "beni engelledi mi?" belgesini okuyabilir.
+        allow read: if girisli() && (uid == ben() || engellenen == ben() || yonetici());
+        allow write: if girisli() && uid == ben();
+      }
+
+      match /favorites/{ilanId} {
+        allow read: if girisli();
+        allow write: if girisli() && uid == ben();
+      }
+
+      // Satış notunun PDF adresi: yalnızca satıcı.
+      match /notePdfs/{notId} {
+        allow read, write: if girisli() && (uid == ben() || yonetici());
+      }
+
+      // Alıcının erişim listesi: alıcı okur, notun sahibi (satıcı) yazar.
+      match /erisimNotlari/{notId} {
+        allow read: if girisli() && (uid == ben() || yonetici());
+        allow write: if girisli() && (
+              uid == ben()
+           || get(/databases/$(database)/documents/notes/$(notId)).data.userId == ben());
+      }
+
+      // Alıcının not talepleri listesi: sunucu yazar, sahibi okur ve siler.
+      match /notTaleplerim/{notId} {
+        allow read, delete: if girisli() && (uid == ben() || yonetici());
+        allow create, update: if false;
+      }
+    }
+
+    function kayipGelenKutusu(uid, diger) {
+      return yeni().get('lastMessage', '') in kayipKartiMetinleri()
+          && yeni().otherUserId == diger
+          && (uid == yoneticiUid() || diger == yoneticiUid());
+    }
+
+    // ── İlanlar ──────────────────────────────────────────────────────────────
+
+    match /Posts/{ilanId} {
+      allow read: if girisli();
+      allow create: if girisli() && yeni().userId == ben();
+      allow update: if girisli() && (
+            (eski().userId == ben() && yeni().userId == ben())
+         || yonetici());
+      allow delete: if girisli() && (eski().userId == ben() || yonetici());
+    }
+
+    // ── Sohbetler ────────────────────────────────────────────────────────────
+
+    // Kayıp eşya ilanı verilince ilan sahibinin telefonu "Kampüs Destek"
+    // adına mesaj yazar: ilan verene teşekkür ve isimle eşleşen kişiye kart.
+    function kayipDuyurusu(sohbetId) {
+      let d = request.resource.data;
+      let ilan = get(/databases/$(database)/documents/Posts/$(d.postId)).data;
+      return d.senderId == yoneticiUid()
+          && sohbetId == sohbetKimligi(yoneticiUid(), d.receiverId)
+          && ilan.userId == ben()
+          && ilan.paylasimTuru == 'Kayıp Eşya'
+          && ((d.messageType == 'text' && d.receiverId == ben())
+              || (d.messageType == 'kayipEsyaAdmin' && d.message in kayipKartiMetinleri()));
+    }
+
+    function normalMesaj(sohbetId) {
+      let d = request.resource.data;
+      return d.senderId == ben()
+          && sohbetId == sohbetKimligi(ben(), d.receiverId)
+          // Engellendiysen mesaj gönderemezsin (uygulama da engeller).
+          && !exists(/databases/$(database)/documents/users/$(d.receiverId)/blockedUsers/$(ben()));
+    }
+
+    match /chats/{sohbetId} {
+      allow read: if katilimci(sohbetId) || yonetici();
+
+      match /messages/{mesajId} {
+        allow read: if katilimci(sohbetId) || yonetici();
+        allow create: if girisli() && (normalMesaj(sohbetId) || kayipDuyurusu(sohbetId));
+        // Gönderen her şeyi (geri alma dahil) değiştirebilir; alan taraf
+        // yalnızca görüldü / tepki / "benim için sil" alanlarını.
+        allow update: if (katilimci(sohbetId)
+              && dokunmuyor(['senderId', 'receiverId', 'timestamp'])
+              && (eski().senderId == ben() || sadece(['seen', 'reactions', 'deletedFor'])))
+           || yonetici();
+        allow delete: if yonetici();
+      }
+    }
+
+    match /typing/{sohbetId}/users/{kullanici} {
+      allow read: if katilimci(sohbetId);
+      allow write: if katilimci(sohbetId) && kullanici == ben();
+    }
+
+    // ── Notlar ───────────────────────────────────────────────────────────────
+
+    // Sayaçlar, puanlar ve arama anahtarları sunucuda hesaplanır; istemci
+    // bunlara dokunamaz. Satıcı notu silmek yerine yayından kaldırabilir
+    // (durum: 'kaldirildi'); alıcılar erişimini korur.
+    function notSunucuAlanlari() {
+      return ['talepSayisi', 'satisSayisi', 'begeniSayisi', 'degerlendirmeSayisi',
+              'degerlendirmeOrt', 'aramaAnahtarlari'];
+    }
+    function sifirdan(alan) {
+      return yeni().get(alan, 0) == 0;
+    }
+    function notYeniGecerli() {
+      return yeni().userId == ben()
+          && sifirdan('talepSayisi') && sifirdan('satisSayisi') && sifirdan('begeniSayisi')
+          && sifirdan('degerlendirmeSayisi') && sifirdan('degerlendirmeOrt')
+          && sifirdan('indirmeSayisi')
+          && !('aramaAnahtarlari' in yeni())
+          && yeni().get('durum', 'yayinda') == 'yayinda'
+          && yeni().get('paylasimTuru', 'bagis') in ['bagis', 'satis'];
+    }
+
+    match /notes/{notId} {
+      function notSahibiBen() {
+        return get(/databases/$(database)/documents/notes/$(notId)).data.userId == ben();
+      }
+
+      allow read: if girisli();
+      allow create: if girisli() && notYeniGecerli();
+      allow update: if girisli() && (
+            (eski().userId == ben()
+              && dokunmuyor(notSunucuAlanlari().concat(['userId', 'paylasimTuru']))
+              && yeni().get('durum', 'yayinda') in ['yayinda', 'kaldirildi'])
+         || (eski().userId != ben() && sadece(['indirmeSayisi']) && birArtti('indirmeSayisi'))
+         || yonetici());
+      // Alıcısı olan not silinemez (yayından kaldırılır); hesabını silen
+      // satıcının notları arşivle birlikte gider.
+      allow delete: if girisli() && (
+            (eski().userId == ben()
+              && (eski().get('satisSayisi', 0) == 0
+                  || exists(/databases/$(database)/documents/silinenHesaplar/$(ben()))))
+         || yonetici());
+
+      // Satış notunun PDF adresi: yalnızca satıcı. Not silindiyse artık
+      // işe yaramayan kopya da silinebilir (hesap silme sırası).
+      match /private/{belge} {
+        allow read, write: if girisli() && (notSahibiBen() || yonetici());
+        allow delete: if girisli()
+          && !exists(/databases/$(database)/documents/notes/$(notId));
+      }
+
+      match /likes/{kullanici} {
+        allow read: if girisli();
+        allow write: if girisli() && kullanici == ben();
+      }
+
+      // Satın alma talebi: belge kimliği alıcının uid'i. Yalnızca yayındaki
+      // satılık nota, sahibi dışında biri açabilir. Onaylanınca erişimi
+      // sunucu verir (onaylananlar + alıcının listesi).
+      match /talepler/{alici} {
+        function talepAcilabilir() {
+          let n = get(/databases/$(database)/documents/notes/$(notId)).data;
+          return n.get('paylasimTuru', 'bagis') == 'satis'
+              && n.get('durum', 'yayinda') == 'yayinda'
+              && n.userId != ben();
+        }
+        allow read: if girisli() && (alici == ben() || notSahibiBen() || yonetici());
+        allow create: if girisli() && alici == ben() && yeni().durum == 'bekliyor'
+          && talepAcilabilir();
+        // Onay geri alınamaz: ödeme yapan alıcının erişimi satıcı
+        // tarafından kapatılamaz (gerekirse yönetici müdahale eder).
+        allow update: if girisli() && (
+              (alici == ben() && yeni().durum == 'bekliyor'
+                && eski().durum != 'onaylandi' && talepAcilabilir())
+           || (notSahibiBen() && eski().durum != 'onaylandi'
+                && yeni().durum in ['bekliyor', 'onaylandi', 'reddedildi'])
+           || yonetici());
+        allow delete: if girisli() && (
+              (eski().durum != 'onaylandi' && (alici == ben() || notSahibiBen()))
+           || yonetici());
+      }
+
+      // Onaylanan alıcılar ve PDF adresleri: satıcı yazar, alıcı kendini okur.
+      // Erişimi sunucu yazar; eski sürüm satıcı ekranı da yazabilsin diye
+      // satıcıya ekleme izni var, silme yok.
+      match /onaylananlar/{alici} {
+        allow read: if girisli() && (alici == ben() || notSahibiBen() || yonetici());
+        allow create, update: if girisli() && (notSahibiBen() || yonetici());
+        allow delete: if yonetici();
+      }
+
+      match /sikayetler/{kullanici} {
+        allow read: if girisli() && (kullanici == ben() || yonetici());
+        allow create: if girisli() && kullanici == ben();
+        allow update, delete: if yonetici();
+      }
+
+      match /degerlendirmeler/{kullanici} {
+        allow read: if girisli();
+        // Yalnızca erişimi onaylanmış alıcı, bir kez.
+        allow create: if girisli() && kullanici == ben()
+          && yeni().yildiz is int && yeni().yildiz >= 1 && yeni().yildiz <= 5
+          && yeni().get('yorum', '') is string && yeni().get('yorum', '').size() <= 500
+          && exists(/databases/$(database)/documents/notes/$(notId)/onaylananlar/$(ben()));
+        allow update, delete: if yonetici();
+      }
+    }
+
+    match /noteRequests/{talepId} {
+      allow read: if girisli();
+      allow create: if girisli() && yeni().userId == ben();
+      allow update: if girisli() && (
+            (eski().userId == ben() && yeni().userId == ben())
+         // Başka biri talebi kendi notuyla karşılar. (sunucuBildirimi: yeni
+         // sürüm, talep sahibine bildirimi sunucunun göndermesini ister.)
+         || (sadece(['durum', 'karsilayanNoteId', 'karsilayanUserId', 'karsilanmaTarihi',
+                     'karsilayanPaylasimTuru', 'karsilayanBaslik', 'karsilayanFiyat',
+                     'sunucuBildirimi'])
+             && yeni().durum == 'karsilandi'
+             && yeni().karsilayanUserId == ben()
+             && yeni().get('sunucuBildirimi', true) == true)
+         || yonetici());
+      allow delete: if girisli() && (eski().userId == ben() || yonetici());
+    }
+
+    // ── Şikâyet, destek, uyuşmazlık ──────────────────────────────────────────
+    // Herkes kendi adına yazar ve yalnızca kendi kaydını görür (tekrar
+    // şikâyet kontrolü için). Tamamını yalnızca yönetici okur.
+
+    match /Reports/{kayitId} {
+      allow create: if girisli() && yeni().reporterUserId == ben();
+      allow read: if girisli() && (eski().reporterUserId == ben() || yonetici());
+      allow update, delete: if yonetici();
+    }
+
+    match /UserReports/{kayitId} {
+      allow create: if girisli() && yeni().reporterUserId == ben();
+      allow read: if girisli() && (eski().reporterUserId == ben() || yonetici());
+      allow update, delete: if yonetici();
+    }
+
+    match /SupportRequests/{kayitId} {
+      allow create: if girisli() && yeni().userId == ben();
+      allow read: if girisli() && (eski().userId == ben() || yonetici());
+      allow update, delete: if yonetici();
+    }
+
+    // Satın alınan notla ilgili sorun: yalnızca erişimi onaylanmış alıcı açar.
+    // Satıcının uyarı durumunu sunucu hesaplar.
+    match /uyusmazliklar/{kayitId} {
+      allow create: if girisli() && yeni().buyerUid == ben()
+        && exists(/databases/$(database)/documents/notes/$(yeni().noteId)/onaylananlar/$(ben()))
+        && get(/databases/$(database)/documents/notes/$(yeni().noteId)).data.userId == yeni().sellerUid;
+      allow read: if girisli()
+        && (eski().buyerUid == ben() || eski().sellerUid == ben() || yonetici());
+      allow update, delete: if yonetici();
+    }
+
+    // ── Silinen hesap arşivi (30 gün) ────────────────────────────────────────
+    // Hesabını silen kullanıcı verisini buraya kopyalar. Kendisi dahil kimse
+    // okuyamaz; yalnızca yönetici okur ve süre dolunca siler. Bir şikâyet
+    // sürüyorsa yönetici kayda `bekletme: true` yazar, silinmez.
+    match /silinenHesaplar/{uid} {
+      function sahibi() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      // Her yazımda talep tarihi sunucu saatine çekilir: saklama süresi
+      // istemciden kısaltılamaz, yalnızca uzayabilir.
+      function gecerliYazim() {
+        let d = request.resource.data;
+        return d.uid == uid
+            && d.talepTarihi == request.time
+            && d.durum in ['hazirlaniyor', 'beklemede'];
+      }
+
+      allow create: if sahibi() && gecerliYazim()
+                    && !('bekletme' in request.resource.data);
+      allow update: if sahibi() && gecerliYazim()
+                    && request.resource.data.get('bekletme', false)
+                       == resource.data.get('bekletme', false);
+      allow read, update, delete: if yonetici();
+
+      match /kayitlar/{kayitId} {
+        allow create, update: if request.auth != null && request.auth.uid == uid;
+        allow read, delete: if yonetici();
+      }
+    }
+
+    // ── OneSignal anahtarı (eski sürümler okuyor) ────────────────────────────
+    // Kimse yazamaz. Not: genel kural kaldırıldığı için bu kısıt artık
+    // gerçekten çalışıyor; eskiden giriş yapan herkes üzerine yazabiliyordu.
+    match /onesignal_rest_api_key/{belge=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ── Yönetici her şeyi okuyabilir (şikâyet incelemesi) ────────────────────
+    match /{belge=**} {
+      allow read: if yonetici();
+    }
+  }
+}

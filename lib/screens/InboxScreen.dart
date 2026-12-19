@@ -1,15 +1,18 @@
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:intl/intl.dart';
 
-// Kendi yollarını kontrol et
 import 'ChatScreen.dart';
+import '../core/dostca_hata.dart';
+import '../core/turkce.dart';
+import '../core/yonetici.dart';
+import '../services/sohbet_temizleyici.dart';
 import '../theme/app_colors.dart';
-
-const _kAdminUid = 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
+import '../widgets/kampus_bildirim.dart';
 
 class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key});
@@ -56,7 +59,19 @@ class _InboxScreenState extends State<InboxScreen> {
             .orderBy('timestamp', descending: true)
             .snapshots(),
         builder: (context, snapshot) {
-          if (snapshot.hasError) return const Center(child: Text("Bir hata oluştu."));
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: KampusIpucu(
+                  ton   : KampusTon.hata,
+                  ikon  : Icons.cloud_off_rounded,
+                  baslik: 'Mesajların yüklenemedi',
+                  mesaj : DostcaHata.metin(snapshot.error!),
+                ),
+              ),
+            );
+          }
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator(color: AppColors.accent));
           }
@@ -83,7 +98,10 @@ class _InboxScreenState extends State<InboxScreen> {
             separatorBuilder: (ctx, _) => Divider(height: 1, indent: 80, color: ctx.kcBord),
             itemBuilder: (context, index) {
               final data = docs[index].data() as Map<String, dynamic>;
+              // Anahtar şart: sıralama değişince (yeni mesaj gelen sohbet öne
+              // çıkınca) satırlar başka kişinin adını göstermesin.
               return _InboxTile(
+                key: ValueKey(docs[index].id),
                 data: data,
                 currentUserId: _currentUserId,
                 onDeleteChat: (targetId) => _clearChatHistory(targetId),
@@ -95,46 +113,21 @@ class _InboxScreenState extends State<InboxScreen> {
     );
   }
 
-  // ── SOHBETİ TEMİZLEME MANTIĞI (Java'daki clearChatHistoryForCurrentUser karşılığı) ──
+  // ── Sohbeti temizle (yalnızca benim için) ──────────────────────────────────
   Future<void> _clearChatHistory(String otherUserId) async {
-    final chatId = _currentUserId.compareTo(otherUserId) < 0
-        ? '${_currentUserId}_$otherUserId'
-        : '${otherUserId}_$_currentUserId';
-
     try {
-      final querySnapshot = await _db.collection('chats').doc(chatId).collection('messages').get();
-      final batch = _db.batch();
-      bool shouldCommit = false;
-
-      // Tüm mesajlara "deletedFor" bilgisini ekle
-      for (var doc in querySnapshot.docs) {
-        List<dynamic> deletedFor = doc.data()['deletedFor'] ?? [];
-        if (!deletedFor.contains(_currentUserId)) {
-          deletedFor.add(_currentUserId);
-          batch.update(doc.reference, {'deletedFor': deletedFor});
-          shouldCommit = true;
-        }
-      }
-
-      // Kendi inbox'ından sil
-      final inboxRef = _db.collection('users').doc(_currentUserId).collection('inbox').doc(otherUserId);
-      batch.delete(inboxRef);
-      shouldCommit = true;
-
-      if (shouldCommit) {
-        await batch.commit();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Sohbet geçmişi temizlendi.')),
-          );
-        }
-      }
+      final cevrimici = await SohbetTemizleyici.temizle(
+          benim: _currentUserId, diger: otherUserId, db: _db);
+      KampusToast.basari(
+        'Sohbet temizlendi',
+        mesaj: cevrimici
+            ? 'Mesajlar yalnızca senin için silindi.'
+            : 'Bağlantı gelince tamamlanacak.',
+        ikon: Icons.cleaning_services_rounded,
+      );
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Sohbet temizlenirken bir hata oluştu.')),
-        );
-      }
+      debugPrint('Sohbet temizlenemedi: $e');
+      KampusToast.hata('Sohbet temizlenemedi', mesaj: DostcaHata.metin(e));
     }
   }
 }
@@ -148,6 +141,7 @@ class _InboxTile extends StatefulWidget {
   final Function(String) onDeleteChat;
 
   const _InboxTile({
+    super.key,
     required this.data,
     required this.currentUserId,
     required this.onDeleteChat,
@@ -158,44 +152,69 @@ class _InboxTile extends StatefulWidget {
 }
 
 class _InboxTileState extends State<_InboxTile> {
-  String _name = "Bilinmeyen Kullanıcı";
-  String? _profileUrl;
+  /// Oturum boyunca kişi bilgisi: listeye her dönüşte "Bilinmeyen Kullanıcı"
+  /// yanıp sönmesin, her satır için tekrar tekrar okuma yapılmasın.
+  static final Map<String, _Kisi> _onbellek = {};
+  static const _tazelikSuresi = Duration(minutes: 10);
+
+  _Kisi? _kisi;
+
+  String get _name => _kisi?.ad ?? 'Kullanıcı';
+  String? get _profileUrl => _kisi?.foto;
 
   @override
   void initState() {
     super.initState();
+    final otherId = widget.data['otherUserId'] as String?;
+    _kisi = otherId == null ? null : _onbellek[otherId];
     _loadOtherUserInfo();
   }
 
-  // Java'daki kullanıcı adı ve soyadı çekme işlemi
+  static String? _dolu(Object? v) =>
+      v is String && v.trim().isNotEmpty ? v.trim() : null;
+
   Future<void> _loadOtherUserInfo() async {
-    final otherId = widget.data['otherUserId'];
+    final otherId = widget.data['otherUserId'] as String?;
     if (otherId == null) return;
+    final eski = _onbellek[otherId];
+    if (eski != null && DateTime.now().difference(eski.zaman) < _tazelikSuresi) {
+      return;
+    }
 
     try {
       final doc = await FirebaseFirestore.instance.collection('users').doc(otherId).get();
-      if (doc.exists && mounted) {
-        final d = doc.data();
-        final ad = d?['ad'] as String? ?? '';
-        final soyad = d?['soyad'] as String? ?? '';
-        
-        setState(() {
-          _name = _capitalize(ad) + " " + _capitalize(soyad);
-        });
+      if (!doc.exists) {
+        // Sunucu da "yok" diyorsa hesap kapatılmıştır.
+        if (!doc.metadata.isFromCache) {
+          _guncelle(otherId, _Kisi.silinmis());
+        }
+        return;
+      }
+      final d   = doc.data() ?? const <String, dynamic>{};
+      final ham = '${_dolu(d['ad']) ?? ''} ${_dolu(d['soyad']) ?? ''}'.trim();
+      final ad  = Turkce.isimFormatla(ham.isNotEmpty ? ham : (_dolu(d['tamAd']) ?? ''));
+      var foto  = _dolu(d['profilResmiUrl']) ?? _dolu(d['photoUrl']) ?? eski?.foto;
+      _guncelle(otherId, _Kisi(ad.isNotEmpty ? ad : 'Kullanıcı', foto));
 
-        // Glide yerine Firebase Storage'dan profil resmini çekip NetworkImage'a verme
+      // Fotoğraf adresi belgeye yazılmamış eski hesaplar: tek seferlik arama.
+      if (foto == null && !(eski?.depodaArandi ?? false)) {
         try {
-          final url = await FirebaseStorage.instance.ref('profil_images/${otherId}_.jpg').getDownloadURL();
-          if (mounted) setState(() => _profileUrl = url);
-        } catch (_) {}
+          foto = await FirebaseStorage.instance
+              .ref('profil_images/${otherId}_.jpg')
+              .getDownloadURL();
+        } catch (_) {
+          // Fotoğrafı yok; varsayılan avatar kalır.
+        }
+        _guncelle(otherId, _Kisi(_name, foto, depodaArandi: true));
       }
     } catch (e) {
+      debugPrint('Sohbet kişisi okunamadı: $e');
     }
   }
 
-  String _capitalize(String text) {
-    if (text.isEmpty) return text;
-    return text[0].toUpperCase() + text.substring(1).toLowerCase();
+  void _guncelle(String otherId, _Kisi kisi) {
+    _onbellek[otherId] = kisi;
+    if (mounted) setState(() => _kisi = kisi);
   }
 
   // Java'daki SimpleDateFormat karşılığı
@@ -215,10 +234,11 @@ class _InboxTileState extends State<_InboxTile> {
     if (dt.day == now.day && dt.month == now.month && dt.year == now.year) {
       return DateFormat('HH:mm').format(dt);
     }
-    // Eğer dün ise
-    if (dt.day == now.day - 1 && dt.month == now.month && dt.year == now.year) {
-      return 'Dün';
-    }
+    // Dün mü? (Ay ve yıl dönümlerinde de doğru çalışsın diye gün farkıyla.)
+    final gunFarki = DateTime(now.year, now.month, now.day)
+        .difference(DateTime(dt.year, dt.month, dt.day))
+        .inDays;
+    if (gunFarki == 1) return 'Dün';
     return DateFormat('dd MMM', 'tr_TR').format(dt); // Örn: 12 Nis
   }
 
@@ -272,9 +292,15 @@ class _InboxTileState extends State<_InboxTile> {
             // Profil Resmi
             CircleAvatar(
               radius: 28,
-              backgroundColor: AppColors.accentSoft,
-              backgroundImage: _profileUrl != null ? NetworkImage(_profileUrl!) : null,
-              child: _profileUrl == null ? const Icon(Icons.person_rounded, color: AppColors.accent, size: 30) : null,
+              backgroundColor:
+                  (_kisi?.silinmis ?? false) ? context.kcSurf2 : AppColors.accentSoft,
+              backgroundImage:
+                  _profileUrl != null ? CachedNetworkImageProvider(_profileUrl!) : null,
+              child: _profileUrl != null
+                  ? null
+                  : (_kisi?.silinmis ?? false)
+                      ? Icon(Icons.person_off_outlined, color: context.kcSub, size: 28)
+                      : const Icon(Icons.person_rounded, color: AppColors.accent, size: 30),
             ),
             const SizedBox(width: 16),
             // Mesaj ve İsim Detayları
@@ -285,25 +311,32 @@ class _InboxTileState extends State<_InboxTile> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _name,
-                            style: TextStyle(
-                              fontSize  : 16,
-                              color     : context.kcText,
-                              fontWeight: seen ? FontWeight.w600 : FontWeight.w800,
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize  : 16,
+                                  color     : context.kcText,
+                                  fontWeight: seen ? FontWeight.w600 : FontWeight.w800,
+                                ),
+                              ),
                             ),
-                          ),
-                          if (otherId == _kAdminUid)
-                            const Padding(
-                              padding: EdgeInsets.only(left: 4),
-                              child: Icon(Icons.verified_rounded,
-                                  color: Color(0xFF1D9BF0), size: 16),
-                            ),
-                        ],
+                            if (Yonetici.mi(otherId))
+                              const Padding(
+                                padding: EdgeInsets.only(left: 4),
+                                child: Icon(Icons.verified_rounded,
+                                    color: Color(0xFF1D9BF0), size: 16),
+                              ),
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         timeStr,
                         style: TextStyle(
@@ -351,4 +384,24 @@ class _InboxTileState extends State<_InboxTile> {
       ),
     );
   }
+}
+
+/// Sohbet listesinde gösterilen kişi bilgisi.
+class _Kisi {
+  _Kisi(this.ad, this.foto, {this.depodaArandi = false})
+      : silinmis = false,
+        zaman = DateTime.now();
+
+  _Kisi.silinmis()
+      : ad = 'Silinmiş hesap',
+        foto = null,
+        silinmis = true,
+        depodaArandi = true,
+        zaman = DateTime.now();
+
+  final String ad;
+  final String? foto;
+  final bool silinmis;
+  final bool depodaArandi;
+  final DateTime zaman;
 }

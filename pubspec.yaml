@@ -1,7 +1,7 @@
 name: erzurum_kampus
 description: "Erzurum'daki öğrenciler için ikinci el eşya, kayıp eşya ve bağış platformu."
 publish_to: 'none'
-version: 1.0.5+27
+version: 1.0.7+29
 
 environment:
   sdk: ^3.11.5
@@ -26,6 +26,7 @@ dependencies:
   
   # Medya ve İzinler
   image_picker: ^1.1.2
+  image: ^4.8.0  # kayıp eşya fotoğraflarındaki kişisel verileri gizleyip JPEG'e kodlamak için (saf Dart)
   permission_handler: ^11.3.1
   video_player: ^2.9.2
   chewie: ^1.8.5
@@ -37,7 +38,6 @@ dependencies:
   google_mlkit_text_recognition: ^0.15.1
   uuid: ^4.5.1
   http: ^1.6.0
-  firebase_remote_config: ^5.5.0
   onesignal_flutter: ^5.5.1
   share_plus: ^12.0.2
   google_mobile_ads: ^5.3.1
@@ -57,6 +57,9 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   change_app_package_name: ^1.5.0
   flutter_launcher_icons: ^0.14.3
+  fake_cloud_firestore: ^3.1.0
+  firebase_storage_mocks: ^0.7.0
+  firebase_auth_mocks: ^0.14.2
 
 flutter:
   uses-material-design: true

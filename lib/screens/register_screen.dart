@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:onesignal_flutter/onesignal_flutter.dart';
 import 'login_screen.dart';
+import '../services/legal_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -155,7 +156,7 @@ class _RegisterScreenState extends State<RegisterScreen>
           'girisYontemi': 'email',
           'pushToken': OneSignal.User.pushSubscription.id ?? '', // 🔥 YENİ EKLENDİ
           'profilResmiUrl': '',
-          'yasalBeyan': "Kullanıcı Sözleşmesi'ni okudum. Yapacağım tüm paylaşımlardan (fotoğraf, yorum, yazı vb.) Türkiye Cumhuriyeti yasaları önünde bizzat sorumlu olduğumu, hakaret veya suç teşkil eden içeriklerde IP adresimin yetkili mercilerle paylaşılacağını kabul ediyorum.",
+          'yasalBeyan': "Kullanıcı Sözleşmesi'ni okudum. Yapacağım tüm paylaşımlardan (fotoğraf, yorum, yazı vb.) Türkiye Cumhuriyeti yasaları önünde bizzat sorumlu olduğumu, yasal bir süreçte yetkili mercilerin talebi halinde kayıt bilgilerimin bu mercilerle paylaşılacağını kabul ediyorum.",
           'olusturmaTarihi': FieldValue.serverTimestamp(),
         });
 
@@ -249,7 +250,7 @@ class _RegisterScreenState extends State<RegisterScreen>
             'isEmailVerified': true, 
             'girisYontemi': 'google',
             'pushToken': OneSignal.User.pushSubscription.id ?? '', // 🔥 YENİ EKLENDİ
-            'yasalBeyan': "Kullanıcı Sözleşmesi'ni okudum. Yapacağım tüm paylaşımlardan (fotoğraf, yorum, yazı vb.) Türkiye Cumhuriyeti yasaları önünde bizzat sorumlu olduğumu, hakaret veya suç teşkil eden içeriklerde IP adresimin yetkili mercilerle paylaşılacağını kabul ediyorum.",
+            'yasalBeyan': "Kullanıcı Sözleşmesi'ni okudum. Yapacağım tüm paylaşımlardan (fotoğraf, yorum, yazı vb.) Türkiye Cumhuriyeti yasaları önünde bizzat sorumlu olduğumu, yasal bir süreçte yetkili mercilerin talebi halinde kayıt bilgilerimin bu mercilerle paylaşılacağını kabul ediyorum.",
             'olusturmaTarihi': FieldValue.serverTimestamp(),
           });
 
@@ -411,7 +412,9 @@ class _RegisterScreenState extends State<RegisterScreen>
                     }),
                     onTapText: _showContractDialog,
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 12),
+                  const AydinlatmaMetniLink(),
+                  const SizedBox(height: 24),
                   PrimaryButton(
                     label: 'Kayıt Ol',
                     onPressed: _isLoading ? null : _handleRegister,
@@ -617,12 +620,17 @@ class ContractDialog extends StatelessWidget {
       'içerikler paylaşmayacağını,\n'
       '• Bu tür bir paylaşım yapması durumunda doğacak tüm maddi, manevi, hukuki '
       've cezai sorumluluğun tamamen kendisine ait olduğunu,\n'
-      '• Olası bir yasal süreçte uygulama yönetiminin kullanıcının IP adresini ve '
-      'kayıt bilgilerini yetkili mercilerle paylaşacağını\n'
+      '• Olası bir yasal süreçte, yetkili mercilerin talebi halinde uygulama '
+      'yönetiminin kullanıcının kayıt bilgilerini ve uygulamada tutulan '
+      'kayıtları bu mercilerle paylaşacağını\n'
       'peşinen kabul ve beyan eder.\n\n'
       '6. Yaptırım\n'
       'Kurallara uymayan kullanıcıların hesapları uyarı yapılmaksızın süresiz '
-      'olarak kapatılıp yasal süreçlere tabi tutulacaktır.';
+      'olarak kapatılıp yasal süreçlere tabi tutulacaktır.\n\n'
+      '7. Kişisel Veriler\n'
+      'Kişisel verileriniz, 6698 sayılı KVKK kapsamında hazırlanan '
+      'Aydınlatma Metni\'nde belirtilen amaçlarla işlenir. Aydınlatma '
+      'Metni\'ne aşağıdaki bağlantıdan ulaşabilirsiniz.';
 
   @override
   Widget build(BuildContext context) {
@@ -678,7 +686,9 @@ class ContractDialog extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
+            const AydinlatmaMetniLink(),
+            const SizedBox(height: 20),
 
             // Aksiyonlar
             Row(
@@ -708,6 +718,37 @@ class ContractDialog extends StatelessWidget {
                 ),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Kişisel verileriniz Aydınlatma Metni kapsamında işlenir." bilgilendirmesi.
+/// KVKK gereği bir onay kutusu değildir; yalnızca bilgilendirir.
+class AydinlatmaMetniLink extends StatelessWidget {
+  const AydinlatmaMetniLink({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: openAydinlatmaMetni,
+      child: Text.rich(
+        TextSpan(
+          style: TextStyle(fontSize: 13, color: context.kcSub, height: 1.4),
+          children: const [
+            TextSpan(text: 'Kişisel verileriniz '),
+            TextSpan(
+              text: 'Aydınlatma Metni',
+              style: TextStyle(
+                color: AppColors.accent,
+                fontWeight: FontWeight.w700,
+                decoration: TextDecoration.underline,
+                decorationColor: AppColors.accent,
+              ),
+            ),
+            TextSpan(text: ' kapsamında işlenir.'),
           ],
         ),
       ),

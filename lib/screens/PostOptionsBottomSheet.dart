@@ -1,7 +1,16 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
+import 'package:erzurum_kampus/core/ilan_metinleri.dart';
+import 'package:erzurum_kampus/screens/FilterOptions.dart';
 import 'package:erzurum_kampus/screens/NewPostScreenState.dart';
+import 'package:erzurum_kampus/screens/PostCacheService.dart';
+import 'package:erzurum_kampus/screens/PostUploadService.dart';
+import 'package:erzurum_kampus/services/ilan_olaylari.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/ilan_durum_akisi.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +18,26 @@ import 'package:share_plus/share_plus.dart';
 
 
 const _kWebFallback = 'https://etucampusapp.web.app/post';
+
+/// Seçenekler menüsünün, onu açan ekrana bildirdiği sonuç.
+enum PostSecenekSonucu {
+  /// İlan düzenlenip kaydedildi: ilanı gösteren ekran yeniden yüklemeli.
+  duzenlendi,
+
+  /// İlan silindi: ilanı gösteren ekran kapanmalı.
+  silindi,
+
+  /// İlan sahibi engellendi: onun ilanında kalmanın anlamı yok.
+  engellendi,
+
+  /// İlan "tamamlandı" yapıldı ya da yeniden yayına alındı.
+  durumDegisti,
+}
+
+/// Menünün kendi içinde döndürdüğü seçim. Düzenleme ekranı [show]dan açılır
+/// ki kaydedilip kaydedilmediği çağırana iletilebilsin.
+enum _Secim { duzenle, silindi, engellendi, durumDegisti }
+
 class PostOptionsBottomSheet extends StatefulWidget {
   const PostOptionsBottomSheet({
     super.key,
@@ -18,6 +47,9 @@ class PostOptionsBottomSheet extends StatefulWidget {
     required this.ownerId,
     required this.kategori,
     this.postTitle,
+    this.paylasimTuru,
+    this.kayipTuru,
+    this.durum,
   });
 
   final String  postId;
@@ -25,27 +57,61 @@ class PostOptionsBottomSheet extends StatefulWidget {
   final String  ownerId;
   final String? kategori;
   final String? postTitle;
+  final String? paylasimTuru;
+  final String? kayipTuru;
 
-  static Future<void> show({
+  /// İlanın durumu (bkz. IlanDurumu); sahibine "Satıldı" / "Yeniden Yayına
+  /// Al" seçeneğini doğru göstermek için.
+  final String? durum;
+
+  /// Menüyü açar. Düzenleme seçilirse düzenleme ekranını da açar; ilan
+  /// kaydedilirse [PostSecenekSonucu.duzenlendi] döner.
+  static Future<PostSecenekSonucu?> show({
     required BuildContext context,
     required String postId,
     required bool isOwner,
     required String ownerId,
     required String? kategori,
     String? postTitle,
-  }) {
-    return showModalBottomSheet(
+    String? paylasimTuru,
+    String? kayipTuru,
+    String? durum,
+  }) async {
+    final secim = await showModalBottomSheet<_Secim>(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (_) => PostOptionsBottomSheet(
-        postId:    postId,
-        isOwner:   isOwner,
-        ownerId:   ownerId,
-        kategori:  kategori,
-        postTitle: postTitle,
+        postId:       postId,
+        isOwner:      isOwner,
+        ownerId:      ownerId,
+        kategori:     kategori,
+        postTitle:    postTitle,
+        paylasimTuru: paylasimTuru,
+        kayipTuru:    kayipTuru,
+        durum:        durum,
       ),
     );
+    // Sayfalanan listeler canlı dinlenmez: değişikliği olay olarak duyur.
+    switch (secim) {
+      case _Secim.duzenle:
+        if (!context.mounted) return null;
+        final kaydedildi = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(builder: (_) => NewPostScreen(editPostId: postId)),
+        );
+        if (kaydedildi != true) return null;
+        IlanOlaylari.yayinla(IlanDegisti(postId));
+        return PostSecenekSonucu.duzenlendi;
+      case _Secim.silindi:
+        IlanOlaylari.yayinla(IlanSilindi(postId));
+        return PostSecenekSonucu.silindi;
+      case _Secim.engellendi:
+        return PostSecenekSonucu.engellendi;
+      case _Secim.durumDegisti:
+        return PostSecenekSonucu.durumDegisti; // olayı servis yayınladı
+      case null:
+        return null;
+    }
   }
 
   @override
@@ -56,55 +122,149 @@ class _PostOptionsBottomSheetState extends State<PostOptionsBottomSheet> {
   final _db   = FirebaseFirestore.instance;
   final _auth = FirebaseAuth.instance;
 
+  static const _zamanAsimi      = Duration(seconds: 12);
+  static const _baglantiMesaji  = 'İnternet bağlantını kontrol edip tekrar dener misin?';
+
   bool    _isLoading     = false;
   String? _loadingAction;
 
-  String? get _myUid => _auth.currentUser?.uid;
+  String? get _myUid    => _auth.currentUser?.uid;
+  String  get _deepLink => '$_kWebFallback?postId=${widget.postId}';
 
   void _setLoading(String? action) {
     if (mounted) setState(() { _isLoading = action != null; _loadingAction = action; });
+  }
+
+  void _girisGerekli() => KampusToast.bilgi(
+        'Önce giriş yapman gerekiyor',
+        mesaj: 'Giriş yaptıktan sonra ilanları bildirebilir, kullanıcıları engelleyebilirsin.',
+      );
+
+  /// Teknik hatayı kullanıcıya gösterilecek nazik bir cümleye çevirir.
+  static String _dostcaHata(Object e) {
+    if (e is SocketException || e is TimeoutException) return _baglantiMesaji;
+    if (e is FirebaseException) {
+      switch (e.code) {
+        case 'unavailable':
+        case 'network-request-failed':
+        case 'deadline-exceeded':
+          return _baglantiMesaji;
+        case 'permission-denied':
+        case 'unauthenticated':
+          return 'Bu işlem için yetkin görünmüyor. Çıkış yapıp tekrar giriş yapmayı dener misin?';
+      }
+    }
+    return 'Birazdan tekrar dener misin?';
+  }
+
+  /// Firestore yazmaları çevrimdışıyken sıraya alınır ve bağlantı gelince
+  /// kendiliğinden gönderilir. Bu yüzden zaman aşımı bir hata değil,
+  /// "sırada" demektir: true → sunucuya ulaştı, false → sırada bekliyor.
+  static Future<bool> _yaz(Future<void> islem) async {
+    try {
+      await islem.timeout(_zamanAsimi);
+      return true;
+    } on TimeoutException {
+      return false;
+    }
   }
 
   // ══════════════════════════════════════════════════════════════════════════
   //  PAYLAŞ
   // ══════════════════════════════════════════════════════════════════════════
 
-  Future<void> _sharePost() async {
-    Navigator.pop(context);
-    final deepLink = '$_kWebFallback?postId=${widget.postId}';
-    final kategoriStr = widget.kategori != null ? '\nKategori: ${widget.kategori}' : '';
-    final titleStr    = widget.postTitle != null ? '${widget.postTitle}\n' : '';
-    await Share.share(
-      '${titleStr}Erzurum Kampüs uygulamasında bu ilana göz at!$kategoriStr\n\n$deepLink',
-      subject: widget.postTitle ?? 'Erzurum Kampüs İlanı',
-    );
+  /// Paylaşım metni ilanın türüne göre konuşur: kayıp eşyada yardım ister,
+  /// bağışta ihtiyacı olana ulaşmayı, ikinci elde göz atmayı önerir.
+  String get _paylasimMetni {
+    final baslik = (widget.postTitle ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    final ozet = baslik.characters.length > 90
+        ? '${baslik.characters.take(89).toString().trimRight()}…'
+        : baslik;
+    final cagri = switch ((widget.paylasimTuru, widget.kayipTuru)) {
+      ('Kayıp Eşya', 'buldum') =>
+        '🔎 Bu eşya bulundu, sahibini arıyor. Sahibini tanıyor olabilirsin, paylaşır mısın?',
+      ('Kayıp Eşya', 'kaybettim') =>
+        '📢 Bu eşya kayıp. Gördüysen ya da bulduysan Erzurum Kampüs\'te ilan sahibine yazabilirsin.',
+      ('Kayıp Eşya', _) =>
+        '🔎 Bu kayıp eşyanın sahibine ulaşmasına yardım eder misin?',
+      ('Bağış', _) =>
+        '🎁 Bu eşya ücretsiz bağışlanıyor. İhtiyacı olan birine ulaşsın!',
+      _ => '🛍️ Erzurum Kampüs uygulamasında bu ilana göz at!',
+    };
+    final kategori = widget.kategori != null ? '\nKategori: ${widget.kategori}' : '';
+    return '${ozet.isEmpty ? '' : '$ozet\n\n'}$cagri$kategori\n\n$_deepLink';
   }
 
-  Future<void> _copyLink() async {
-    final deepLink = '$_kWebFallback?postId=${widget.postId}';
-    await Clipboard.setData(ClipboardData(text: deepLink));
-    if (mounted) {
-      Navigator.pop(context);
-      _snack('Link panoya kopyalandı!', AppColors.success);
+  Future<void> _sharePost() async {
+    // iPad'de paylaşım penceresi ekrandaki bir kaynağa bağlanmak zorunda:
+    // menü kapanmadan konumunu al.
+    final kutu   = context.findRenderObject() as RenderBox?;
+    final kaynak = (kutu != null && kutu.hasSize)
+        ? kutu.localToGlobal(Offset.zero) & kutu.size
+        : null;
+    final metin = _paylasimMetni;
+    Navigator.pop(context);
+    try {
+      await SharePlus.instance.share(ShareParams(
+        text: metin,
+        subject: 'Erzurum Kampüs · ${widget.paylasimTuru ?? 'İlan'}',
+        sharePositionOrigin: kaynak,
+      ));
+    } catch (e) {
+      debugPrint('Paylaşım açılamadı: $e');
+      KampusToast.hata(
+        'Paylaşım açılamadı',
+        mesaj: 'İstersen "Linki Kopyala" ile bağlantıyı alıp kendin gönderebilirsin.',
+      );
     }
   }
 
-  // ══════════════════════════════════════════════════════════════════════════
-  //  DÜZENLE
-  // ══════════════════════════════════════════════════════════════════════════
-
-  void _editPost() {
-    Navigator.pop(context);
-    Navigator.push(context,
-      MaterialPageRoute(builder: (_) => NewPostScreen(editPostId: widget.postId)));
+  Future<void> _copyLink() async {
+    await Clipboard.setData(ClipboardData(text: _deepLink));
+    HapticFeedback.selectionClick();
+    KampusToast.basari(
+      'Bağlantı kopyalandı',
+      mesaj: 'İstediğin yere yapıştırıp paylaşabilirsin.',
+      ikon: Icons.link_rounded,
+    );
+    if (mounted) Navigator.pop(context);
   }
 
   // ══════════════════════════════════════════════════════════════════════════
-  //  SİL (DÜZELTİLDİ)
+  //  DÜZENLE — ekranı [PostOptionsBottomSheet.show] açar
+  // ══════════════════════════════════════════════════════════════════════════
+
+  void _editPost() => Navigator.pop(context, _Secim.duzenle);
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  DURUM — Satıldı / Teslim Edildi / Sahibine Ulaştı ⇄ Yeniden Yayına Al
+  // ══════════════════════════════════════════════════════════════════════════
+
+  bool get _tamamlandi => IlanDurumu.tamamlandiMi(widget.durum);
+
+  Future<void> _durumuDegistir() async {
+    final bool degisti;
+    if (_tamamlandi) {
+      _setLoading('durum');
+      degisti = await IlanDurumAkisi.yenidenAc(widget.postId);
+    } else {
+      degisti = await IlanDurumAkisi.tamamla(
+        context,
+        postId: widget.postId,
+        paylasimTuru: widget.paylasimTuru,
+        kayipTuru: widget.kayipTuru,
+        onaylandi: () => _setLoading('durum'),
+      );
+    }
+    _setLoading(null);
+    if (degisti && mounted) Navigator.pop(context, _Secim.durumDegisti);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  SİL
   // ══════════════════════════════════════════════════════════════════════════
 
   Future<void> _deletePost() async {
-    // Navigator.pop(context); // ❌ BURADAN SİLİNDİ
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => _DeleteConfirmDialog(postId: widget.postId),
@@ -113,93 +273,130 @@ class _PostOptionsBottomSheetState extends State<PostOptionsBottomSheet> {
 
     _setLoading('delete');
     try {
-      final snap = await _db.collection('Posts').doc(widget.postId).get();
-      if (snap.exists) {
-        await _clearStorage(snap.data()!, 'resimler');
-        await _clearStorage(snap.data()!, 'videolar');
-        await _clearStorage(snap.data()!, 'video_resim');
+      final ref  = _db.collection('Posts').doc(widget.postId);
+      final snap = await ref.get().timeout(_zamanAsimi);
+      final data = snap.data();
+
+      if (data == null) {
+        KampusToast.bilgi('Bu ilan zaten kaldırılmış', ikon: Icons.delete_outline_rounded);
+        if (mounted) Navigator.pop(context, _Secim.silindi);
+        return;
       }
-      await _db.collection('Posts').doc(widget.postId).delete();
-      
-      if (mounted) {
-        _snack('İlanınız başarıyla silindi.', AppColors.success);
-        if (Navigator.canPop(context)) Navigator.pop(context); // ✅ BAŞARILI OLUNCA KAPAT
+      if (data['userId'] != _myUid) {
+        KampusToast.uyari('Bu ilan sana ait değil', mesaj: 'Yalnızca kendi ilanlarını silebilirsin.');
+        return;
       }
+
+      // Önce kayıt silinir, medya ondan sonra temizlenir: silme yarıda
+      // kalırsa ilan kırık fotoğraflarla akışta kalmasın.
+      final silme = ref.delete();
+      PostCacheService.instance.ilanDegisti(widget.postId);
+      unawaited(silme.then(
+        (_) => PostUploadService.instance.ilanMedyasiniSil(data),
+        onError: (Object _) {},
+      ));
+      final ulasti = await _yaz(silme);
+
+      HapticFeedback.mediumImpact();
+      KampusToast.basari(
+        'İlanın silindi',
+        mesaj: ulasti
+            ? 'Fotoğraf ve videolarıyla birlikte kaldırıldı.'
+            : 'Bağlantın yavaş; silme işlemi internet gelince tamamlanacak.',
+        ikon: Icons.delete_outline_rounded,
+      );
+      if (mounted) Navigator.pop(context, _Secim.silindi);
     } catch (e) {
-      if (mounted) _snack('Silme başarısız: $e', AppColors.error);
+      debugPrint('İlan silinemedi: $e');
+      KampusToast.hata('İlan silinemedi', mesaj: _dostcaHata(e));
     } finally {
       _setLoading(null);
     }
   }
 
-  Future<void> _clearStorage(Map<String, dynamic> data, String field) async {
-    final urls = data[field];
-    if (urls is! List) return;
-    for (final url in urls) {
-      try {
-        await FirebaseStorage.instance.refFromURL(url.toString()).delete();
-      } catch (_) {}
-    }
-  }
-// ══════════════════════════════════════════════════════════════════════════
-  //  ŞİKÂYET (DÜZELTİLDİ)
+  // ══════════════════════════════════════════════════════════════════════════
+  //  ŞİKÂYET
   // ══════════════════════════════════════════════════════════════════════════
 
   Future<void> _reportPost() async {
-    if (_myUid == null) { _snack('Giriş yapmalısınız.', AppColors.error); return; }
+    final uid = _myUid;
+    if (uid == null) { _girisGerekli(); return; }
 
-    final reportData = await showDialog<_ReportData>(
+    final reportData = await showDialog<SikayetVerisi>(
       context: context,
-      builder: (_) => const _MultiStepReportDialog(targetType: 'İlan'),
+      builder: (_) => const SikayetPenceresi(targetType: 'İlan'),
     );
     if (reportData == null || !mounted) return;
 
     _setLoading('report');
     try {
-      final existing = await _db.collection('Reports')
-          .where('reportedPostId', isEqualTo: widget.postId)
-          .where('reporterUserId', isEqualTo: _myUid)
-          .limit(1).get();
-
-      if (existing.docs.isNotEmpty) {
-        _snack('Bu ilanı zaten şikayet ettiniz.', AppColors.warning);
-        if (Navigator.canPop(context)) Navigator.pop(context);
-        return;
+      if (await _dahaOnceBildirildi(uid)) {
+        KampusToast.bilgi(
+          'Bu ilanı zaten bildirmişsin',
+          mesaj: 'Ekibimiz inceliyor; tekrar bildirmene gerek yok.',
+          ikon: Icons.flag_rounded,
+        );
+      } else {
+        final ulasti = await _yaz(_db.collection('Reports').add({
+          'reportedPostId':  widget.postId,
+          'reportedUserId':  widget.ownerId,
+          'reporterUserId':  uid,
+          'kategori':        widget.kategori ?? 'Bilinmiyor',
+          'reason':          reportData.fullReason,
+          'mainCategory':    reportData.mainCategory,
+          'subCategory':     reportData.subCategory,
+          'detail':          reportData.detail,
+          'targetType':      'post',
+          'timestamp':       FieldValue.serverTimestamp(),
+          'status':          'Bekliyor',
+        }));
+        KampusToast.basari(
+          'Bildirimin bize ulaştı',
+          mesaj: ulasti
+              ? 'Ekibimiz en kısa sürede inceleyecek. Kampüsü güvenli tuttuğun için teşekkürler.'
+              : 'Bağlantın yavaş; bildirimin internet gelince otomatik iletilecek.',
+          ikon: Icons.flag_rounded,
+        );
       }
-
-      await _db.collection('Reports').add({
-        'reportedPostId':  widget.postId,
-        'reportedUserId':  widget.ownerId,
-        'reporterUserId':  _myUid,
-        'kategori':        widget.kategori ?? 'Bilinmiyor',
-        'reason':          reportData.fullReason,
-        'mainCategory':    reportData.mainCategory,
-        'subCategory':     reportData.subCategory,
-        'detail':          reportData.detail,
-        'targetType':      'post',
-        'timestamp':       FieldValue.serverTimestamp(),
-        'status':          'Bekliyor',
-      });
-
-      if (mounted) {
-        _snack('Şikayetiniz iletildi. Teşekkürler.', AppColors.accent);
-        if (Navigator.canPop(context)) Navigator.pop(context);
-      }
+      if (mounted) Navigator.pop(context);
     } catch (e) {
-      if (mounted) _snack('Şikayet iletilemedi: $e', AppColors.error);
+      debugPrint('Şikâyet gönderilemedi: $e');
+      KampusToast.hata('Bildirimin gönderilemedi', mesaj: _dostcaHata(e));
     } finally {
       _setLoading(null);
     }
   }
 
+  /// Aynı kişinin aynı ilanı ikinci kez bildirmesini önler. Okuma izni yoksa
+  /// ya da sorgu başarısız olursa bildirim yine de gönderilir: tekrar eden
+  /// bir bildirim, hiç ulaşmayan bir bildirimden iyidir.
+  Future<bool> _dahaOnceBildirildi(String uid) async {
+    try {
+      final onceki = await _db.collection('Reports')
+          .where('reportedPostId', isEqualTo: widget.postId)
+          .where('reporterUserId', isEqualTo: uid)
+          .limit(1)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      return onceki.docs.isNotEmpty;
+    } catch (e) {
+      debugPrint('Önceki şikâyet kontrol edilemedi: $e');
+      return false;
+    }
+  }
+
   // ══════════════════════════════════════════════════════════════════════════
-  //  ENGELLE (DÜZELTİLDİ)
+  //  ENGELLE
   // ══════════════════════════════════════════════════════════════════════════
 
   Future<void> _blockUser() async {
-    // Navigator.pop(context); // ❌ BURADAN SİLİNDİ
-    if (_myUid == null) { _snack('Giriş yapmalısınız.', AppColors.error); return; }
-    if (_myUid == widget.ownerId) { _snack('Kendinizi engelleyemezsiniz.', AppColors.error); return; }
+    final uid = _myUid;
+    if (uid == null) { _girisGerekli(); return; }
+    if (widget.ownerId.isEmpty) return;
+    if (uid == widget.ownerId) {
+      KampusToast.bilgi('Kendini engelleyemezsin');
+      return;
+    }
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -209,36 +406,29 @@ class _PostOptionsBottomSheetState extends State<PostOptionsBottomSheet> {
 
     _setLoading('block');
     try {
-      await _db.collection('users').doc(_myUid)
+      final ulasti = await _yaz(_db.collection('users').doc(uid)
           .collection('blockedUsers').doc(widget.ownerId)
           .set({
             'blockedUserId': widget.ownerId,
             'blockedAt':     FieldValue.serverTimestamp(),
-            'source':        'post', 
-          });
-          
-      if (mounted) {
-        _snack('Kullanıcı engellendi. Artık ilanlarını görmeyeceksiniz.', AppColors.error);
-        if (Navigator.canPop(context)) Navigator.pop(context); // ✅ BAŞARILI OLUNCA KAPAT
-      }
+            'source':        'post',
+          }));
+
+      HapticFeedback.mediumImpact();
+      KampusToast.goster(
+        baslik: 'Kullanıcı engellendi',
+        mesaj: ulasti
+            ? 'Artık ilanlarını ve mesajlarını görmeyeceksin. Engeli istediğin zaman ayarlardan kaldırabilirsin.'
+            : 'Bağlantın yavaş; engel internet gelince tamamlanacak.',
+        ikon: Icons.person_off_rounded,
+      );
+      if (mounted) Navigator.pop(context, _Secim.engellendi);
     } catch (e) {
-      if (mounted) _snack('Engelleme başarısız: $e', AppColors.error);
+      debugPrint('Engelleme başarısız: $e');
+      KampusToast.hata('Kullanıcı engellenemedi', mesaj: _dostcaHata(e));
     } finally {
       _setLoading(null);
     }
-  }
-
-  void _snack(String msg, Color color) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-        backgroundColor: color,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        margin: const EdgeInsets.all(16),
-      ));
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -281,6 +471,14 @@ class _PostOptionsBottomSheetState extends State<PostOptionsBottomSheet> {
 
           // İlan sahibi seçenekleri
           if (widget.isOwner) ...[
+            if (_tamamlandi)
+              _tile(icon: Icons.replay_rounded, label: 'Yeniden Yayına Al', sub: 'İlan tekrar akışta görünür',
+                iconBg: AppColors.accentSoft, iconColor: AppColors.accent, onTap: _durumuDegistir, action: 'durum')
+            else
+              _tile(icon: Icons.check_circle_rounded,
+                label: IlanMetinleri.tamamlaEylemi(widget.paylasimTuru, widget.kayipTuru),
+                sub: 'Akıştan kalkar, profilinde rozetiyle kalır',
+                iconBg: AppColors.successSoft, iconColor: const Color(0xFF047857), onTap: _durumuDegistir, action: 'durum'),
             _tile(icon: Icons.edit_rounded,   label: 'İlanı Düzenle', sub: 'Bilgileri güncelle',
               iconBg: AppColors.accentSoft, iconColor: AppColors.accent, onTap: _editPost, action: 'edit'),
             _tile(icon: Icons.delete_rounded, label: 'İlanı Sil',     sub: 'Bu işlem geri alınamaz',
@@ -361,7 +559,7 @@ class _DeleteConfirmDialog extends StatelessWidget {
     iconBg: AppColors.errorSoft,
     iconColor: AppColors.error,
     title: 'İlanı Sil',
-    message: 'Bu ilanı silmek istediğinize emin misiniz?\nTüm fotoğraf ve videolar kalıcı olarak silinecektir.',
+    message: 'Bu ilanı silmek istediğine emin misin?\nTüm fotoğraf ve videolar kalıcı olarak silinecek.',
     confirmLabel: 'Evet, Sil',
     confirmColor: AppColors.error,
   );
@@ -376,7 +574,7 @@ class _BlockConfirmDialog extends StatelessWidget {
     iconBg: const Color(0xFFFFF7ED),
     iconColor: AppColors.warning,
     title: 'Kullanıcıyı Engelle',
-    message: 'Bu kullanıcıyı engellerseniz ilanlarını ve mesajlarını göremezsiniz. Engeli ayarlardan kaldırabilirsiniz.',
+    message: 'Bu kullanıcıyı engellersen ilanlarını ve mesajlarını göremezsin. Engeli istediğin zaman ayarlardan kaldırabilirsin.',
     confirmLabel: 'Engelle',
     confirmColor: AppColors.warning,
   );
@@ -448,8 +646,8 @@ class _ConfirmDialog extends StatelessWidget {
 //  Çok Adımlı Şikayet Verisi
 // ─────────────────────────────────────────────────────────────────────────────
 
-class _ReportData {
-  const _ReportData(this.mainCategory, this.subCategory, this.detail);
+class SikayetVerisi {
+  const SikayetVerisi(this.mainCategory, this.subCategory, this.detail);
   final String mainCategory;
   final String subCategory;
   final String detail;
@@ -462,21 +660,62 @@ class _ReportData {
 //  Çok Adımlı Şikayet Dialog'u
 // ─────────────────────────────────────────────────────────────────────────────
 
-class _MultiStepReportDialog extends StatefulWidget {
-  const _MultiStepReportDialog({this.targetType = 'İlan'});
+/// Çok adımlı şikâyet penceresi: sebep → ayrıntı → not. İlan menüsü ve
+/// sohbet (kullanıcı şikâyeti) aynı pencereyi kullanır.
+class SikayetPenceresi extends StatefulWidget {
+  const SikayetPenceresi({super.key, this.targetType = 'İlan', this.kullanici = false});
   final String targetType;
 
+  /// Kullanıcı şikâyeti mi (taciz, dolandırıcılık…), ilan şikâyeti mi?
+  final bool kullanici;
+
   @override
-  State<_MultiStepReportDialog> createState() => _MultiStepReportDialogState();
+  State<SikayetPenceresi> createState() => _SikayetPenceresiState();
 }
 
-class _MultiStepReportDialogState extends State<_MultiStepReportDialog> {
+class _SikayetPenceresiState extends State<SikayetPenceresi> {
   int     _step    = 0;
   String? _mainCat;
   String? _subCat;
   final   _detailCtrl = TextEditingController();
 
-  static const _categories = [
+  List<({String label, IconData icon, List<String> subs})> get _categories =>
+      widget.kullanici ? _kullaniciKategorileri : _ilanKategorileri;
+
+  static const _kullaniciKategorileri = [
+    (
+      label: 'Taciz / Rahatsız Etme',
+      icon : Icons.report_gmailerrorred_rounded,
+      subs : ['Israrla mesaj atıyor', 'Tehdit ediyor', 'Cinsel içerikli mesaj'],
+    ),
+    (
+      label: 'Dolandırıcılık',
+      icon : Icons.gpp_bad_outlined,
+      subs : ['Ön ödeme / kapora istedi', 'Para alıp iletişimi kesti', 'Sahte dekont / ödeme'],
+    ),
+    (
+      label: 'Hakaret / Uygunsuz İçerik',
+      icon : Icons.sentiment_very_dissatisfied_outlined,
+      subs : ['Küfür veya hakaret', 'Nefret söylemi', 'Uygunsuz fotoğraf'],
+    ),
+    (
+      label: 'Sahte Hesap',
+      icon : Icons.person_off_outlined,
+      subs : ['Başkası gibi davranıyor', 'Öğrenci değil', 'Bot / otomatik hesap'],
+    ),
+    (
+      label: 'Spam / Reklam',
+      icon : Icons.mark_email_unread_outlined,
+      subs : ['İstenmeyen reklam', 'Aynı mesajı tekrar tekrar atıyor'],
+    ),
+    (
+      label: 'Diğer',
+      icon : Icons.more_horiz_rounded,
+      subs : ['Yukarıdakilerden farklı bir sebep'],
+    ),
+  ];
+
+  static const _ilanKategorileri = [
     (
       label: 'Spam / Reklam',
       icon : Icons.mark_email_unread_outlined,
@@ -532,7 +771,7 @@ class _MultiStepReportDialogState extends State<_MultiStepReportDialog> {
 
   void _submit() => Navigator.pop(
     context,
-    _ReportData(_mainCat!, _subCat!, _detailCtrl.text.trim()),
+    SikayetVerisi(_mainCat!, _subCat!, _detailCtrl.text.trim()),
   );
 
   @override
@@ -565,7 +804,11 @@ class _MultiStepReportDialogState extends State<_MultiStepReportDialog> {
 
   Widget _buildHeader() {
     const titles = ['Şikayet Sebebi', 'Detay Seçin', 'Açıklama Ekle'];
-    final subs   = ['Ne tür bir sorun var?', _mainCat ?? '', _subCat ?? ''];
+    final subs   = [
+      widget.kullanici ? 'Bu kullanıcı hakkında ne sorun var?' : 'Ne tür bir sorun var?',
+      _mainCat ?? '',
+      _subCat ?? '',
+    ];
     return Row(children: [
       Container(
         width: 44, height: 44,

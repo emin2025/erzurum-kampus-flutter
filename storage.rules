@@ -1,0 +1,87 @@
+rules_version = '2';
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Erzurum Kampüs — Storage güvenlik kuralları (2026-12-19)
+//
+//  Yayınlamak:  firebase deploy --only storage
+//  Geri dönmek: firebase_kurallari/eski_canli_storage.rules içeriğini
+//               Console → Storage → Kurallar'a yapıştırıp yayınla.
+//
+//  Uygulama fotoğrafları indirme bağlantısıyla (token'lı URL) gösterir; o
+//  bağlantılar bu kurallardan etkilenmez. Kurallar yükleme, silme ve SDK
+//  ile okumayı korur: herkes yalnızca kendi klasörüne yazar, dosyalar
+//  listelenemez, satış notu PDF'i ve sohbet fotoğrafları yalnızca sahibine.
+// ═══════════════════════════════════════════════════════════════════════════
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function girisli() { return request.auth != null; }
+    function yonetici() {
+      return girisli() && request.auth.uid == 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
+    }
+    // İlan medyası klasörü: {uid}_{uuid}
+    function ilanKlasorum(klasor) {
+      return girisli() && klasor.matches(request.auth.uid + '_.+');
+    }
+
+    match /post_images/{klasor}/{dosya=**} {
+      allow get: if girisli();
+      allow create, update, delete: if ilanKlasorum(klasor);
+      allow delete: if yonetici();
+    }
+
+    match /post_videos/{klasor}/{dosya=**} {
+      allow get: if girisli();
+      allow create, update, delete: if ilanKlasorum(klasor);
+      allow delete: if yonetici();
+    }
+
+    match /post_thumbnails/{klasor}/{dosya=**} {
+      allow get: if girisli();
+      allow create, update, delete: if ilanKlasorum(klasor);
+      allow delete: if yonetici();
+    }
+
+    // Profil fotoğrafı: profil_images/{uid}_.jpg
+    match /profil_images/{dosya} {
+      allow get: if girisli();
+      allow create, update, delete: if girisli() && dosya == request.auth.uid + '_.jpg';
+      allow delete: if yonetici();
+    }
+
+    // Notlar: notes/{uid}/{notId}/(not.pdf | kapak.jpg | preview_i.jpg | resim_i.jpg)
+    //        notes/{uid}/{notId}/kilitli/resim_i.jpg  (satılık fotoğraf notu)
+    // Satış notunun PDF'i ve kilitli fotoğrafları alıcıya onaylanınca
+    // bağlantıyla verilir; SDK ile yalnızca sahibi okuyabilir.
+    function notGorseliUygun() {
+      return request.resource.contentType.matches('image/.*')
+          && request.resource.size < 12 * 1024 * 1024;
+    }
+    function notPdfUygun() {
+      return request.resource.contentType == 'application/pdf'
+          && request.resource.size < 60 * 1024 * 1024;
+    }
+    match /notes/{uid}/{notId}/{dosya} {
+      allow get: if girisli() && (dosya != 'not.pdf' || request.auth.uid == uid);
+      allow create, update: if girisli() && request.auth.uid == uid
+        && ((dosya == 'not.pdf' && notPdfUygun()) || (dosya != 'not.pdf' && notGorseliUygun()));
+      allow delete: if girisli() && (request.auth.uid == uid || yonetici());
+    }
+    match /notes/{uid}/{notId}/kilitli/{dosya} {
+      allow get: if girisli() && request.auth.uid == uid;
+      allow create, update: if girisli() && request.auth.uid == uid && notGorseliUygun();
+      allow delete: if girisli() && (request.auth.uid == uid || yonetici());
+    }
+
+    // Sohbet fotoğrafları: chat_images/{uid}/{zaman}.jpg
+    match /chat_images/{uid}/{dosya=**} {
+      allow get, create, update, delete: if girisli() && request.auth.uid == uid;
+    }
+
+    // Yönetici her şeyi okuyup listeleyebilir (arşiv temizliği, inceleme).
+    match /{tumu=**} {
+      allow read: if yonetici();
+    }
+  }
+}

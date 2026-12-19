@@ -1,0 +1,8 @@
+rules_version = '2';
+// Yalnızca emülatörü başlatmak için. Test (test.mjs) projenin kökündeki
+// gerçek storage.rules dosyasını kendisi yükler.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{tumu=**} { allow read, write: if false; }
+  }
+}

@@ -1,14 +1,18 @@
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
+import 'package:erzurum_kampus/core/yonetici.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/NotificationService.dart';
 import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
 import 'package:erzurum_kampus/screens/login_screen.dart';
-import 'package:erzurum_kampus/screens/notes/Note.dart';
-import 'package:erzurum_kampus/screens/notes/NoteDetailScreen.dart';
+import 'package:erzurum_kampus/notlar/ekranlar/notlar_ekrani.dart';
+import 'package:erzurum_kampus/services/hesap_silme_service.dart';
+import 'package:erzurum_kampus/services/kullanici_profil_senkron.dart';
+import 'package:erzurum_kampus/services/legal_service.dart';
 import 'package:erzurum_kampus/services/theme_service.dart';
 import 'package:erzurum_kampus/theme/app_theme.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -27,6 +31,12 @@ void main() async {
 
   await MobileAds.instance.initialize();
   await ThemeService.instance.load();
+  await AdConsentService.instance.load();
+  await KapatilanIpuclari.yukle();
+
+  // Bilgilendirme bildirimleri (KampusToast) her ekranın üstünde, sayfa
+  // kapansa bile görünebilsin diye kök navigator'a bağlanır.
+  KampusToast.navigatorKey = NotificationService.navigatorKey;
 
   await NotificationService.instance.initialize();
 
@@ -81,6 +91,19 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
     WidgetsBinding.instance.addObserver(this);
     _initDeepLinks();
     _initPresence();
+    _askAdConsentOnce();
+  }
+
+  /// KVKK: Kişiselleştirilmiş reklam için açık rızayı ilk açılışta bir kez sor.
+  void _askAdConsentOnce() {
+    if (AdConsentService.instance.hasAsked) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Bildirim izni penceresiyle çakışmasın diye kısa bir gecikme.
+      Future.delayed(const Duration(seconds: 2), () {
+        final ctx = NotificationService.navigatorKey.currentContext;
+        if (ctx != null) AdConsentService.instance.askOnceIfNeeded(ctx);
+      });
+    });
   }
 
   @override
@@ -104,10 +127,31 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
       if (user != null) {
         _currentUid = user.uid;
         _setOnline(user.uid, true);
+        // tamAd / adAnahtar alanlarını doğrula (kayıp eşya eşleştirmesi için)
+        unawaited(KullaniciProfilSenkron.senkronEt(user.uid));
+        _arsivTemizliginiPlanla(user.uid);
       } else if (_currentUid != null) {
         // Kullanıcı çıkış yaptı — offline yap
         _setOnline(_currentUid!, false);
         _currentUid = null;
+        KullaniciProfilSenkron.sifirla();
+      }
+    });
+  }
+
+  /// Yönetici oturumunda, açılış yükü geçtikten sonra 30 günü dolan silinmiş
+  /// hesap arşivlerini temizler (günde en fazla bir kez).
+  void _arsivTemizliginiPlanla(String uid) {
+    if (!Yonetici.mi(uid)) return;
+    Future.delayed(const Duration(seconds: 20), () async {
+      if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+      final adet = await SilinenHesapTemizleyici.gerekirseCalistir(uid);
+      if (adet > 0) {
+        KampusToast.bilgi(
+          'Arşiv temizlendi',
+          mesaj: '30 günü dolan $adet silinmiş hesabın verisi kalıcı olarak silindi.',
+          ikon: Icons.cleaning_services_rounded,
+        );
       }
     });
   }
@@ -155,24 +199,8 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
     }
   }
 
-  Future<void> _notaYonlendir(String noteId) async {
-    try {
-      final doc = await FirebaseFirestore.instance
-          .collection('notes')
-          .doc(noteId)
-          .get();
-      if (!doc.exists) return;
-      final note = Note.fromMap(doc.data()!, doc.id);
-      NotificationService.navigatorKey.currentState?.push(
-        MaterialPageRoute(
-          builder: (_) => NoteDetailScreen(
-            note: note,
-            currentUserId: FirebaseAuth.instance.currentUser?.uid,
-          ),
-        ),
-      );
-    } catch (_) {}
-  }
+  void _notaYonlendir(String noteId) =>
+      notuKimliktenAc(NotificationService.navigatorKey.currentState, noteId);
 
   @override
   Widget build(BuildContext context) {

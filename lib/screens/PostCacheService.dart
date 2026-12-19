@@ -1,6 +1,5 @@
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 
 class UserInfo {
@@ -27,6 +26,10 @@ class PostCacheService {
     _favoriCache.clear();
     _videoVarCache.clear();
   }
+
+  /// İlan düzenlendi ya da silindi: o ilana ait önbelleği unut ki
+  /// kartlar ve detay eski video bilgisini göstermesin.
+  void ilanDegisti(String postId) => _videoVarCache.remove(postId);
 
   // ══════════════════════════════════════════════════════════════════════════
   //  PROFİL FOTOĞRAFI
@@ -64,7 +67,7 @@ class PostCacheService {
           
       if (doc.exists) {
         // Flutter'a uygun Map yapısı düzeltildi
-        final data = doc.data() as Map<String, dynamic>?;
+        final data = doc.data();
         final ad    = _capitalize(data?['ad'] as String? ?? '');
         final soyad = _capitalize(data?['soyad'] as String? ?? '');
         

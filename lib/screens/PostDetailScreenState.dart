@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:erzurum_kampus/core/ilan_metinleri.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/FullscreenVideoScreen.dart';
@@ -13,7 +15,10 @@ import 'package:erzurum_kampus/screens/PostOptionsBottomSheet.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/screens/VideoPagerState.dart';
 import 'package:erzurum_kampus/screens/VideoPlayerManager.dart';
+import 'package:erzurum_kampus/services/ilan_olaylari.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/ilan_durum_akisi.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -75,6 +80,10 @@ class _PostDetailScreenState extends State<PostDetailScreen>
   // ── Scroll ────────────────────────────────────────────────────────────────
   final ScrollController _scroll = ScrollController();
 
+  // ── Durum (Satıldı ⇄ yeniden yayında) ─────────────────────────────────────
+  StreamSubscription<IlanOlayi>? _olayAboneligi;
+  bool _durumIsleniyor = false;
+
   // ── Getters ───────────────────────────────────────────────────────────────
   String? get _uid => widget.currentUserId ?? FirebaseAuth.instance.currentUser?.uid;
 
@@ -119,10 +128,20 @@ class _PostDetailScreenState extends State<PostDetailScreen>
     } else {
       _loadFromFirestore();
     }
+    _olayAboneligi = IlanOlaylari.akis.listen(_ilanOlayi);
+  }
+
+  void _ilanOlayi(IlanOlayi olay) {
+    final post = _post;
+    if (!mounted || post == null || olay.postId != post.documentId) return;
+    if (olay case IlanDegisti(:final durum?) when durum != post.durum) {
+      setState(() => post.durum = durum);
+    }
   }
 
   @override
   void dispose() {
+    _olayAboneligi?.cancel();
     _favAnim.dispose();
     _entryAnim.dispose();
     _scroll.dispose();
@@ -202,7 +221,10 @@ class _PostDetailScreenState extends State<PostDetailScreen>
   // ══════════════════════════════════════════════════════════════════════════
 
   /// Ziyaretçi (uid==null) uyarısı — PostCard._guestUyari() karşılığı
-  void _guestUyari() => _snack('Lütfen önce giriş yapın veya kayıt olun.');
+  void _guestUyari() => KampusToast.bilgi(
+        'Önce giriş yapman gerekiyor',
+        mesaj: 'Giriş yaptıktan sonra mesaj atabilir ve ilanları favorilerine ekleyebilirsin.',
+      );
 
   Future<void> _toggleFavorite() async {
     // PostCard._toggleFavorite() ile birebir aynı
@@ -214,10 +236,16 @@ class _PostDetailScreenState extends State<PostDetailScreen>
           currentUserId: _uid!, postId: _post!.documentId!);
       if (mounted) {
         setState(() => _isFavorite = yeni);
-        _snack(yeni ? 'Favorilere eklendi! ❤️' : 'Favorilerden kaldırıldı. ❤️‍🩹');
+        if (yeni) {
+          KampusToast.basari('Favorilere eklendi');
+        } else {
+          KampusToast.bilgi('Favorilerden kaldırıldı', ikon: Icons.heart_broken_rounded);
+        }
       }
     } catch (_) {
-      if (mounted) _snack('İşlem sırasında hata oluştu.');
+      if (mounted) {
+        KampusToast.hata('İşlem tamamlanamadı', mesaj: 'Bağlantını kontrol edip tekrar dener misin?');
+      }
     }
   }
 
@@ -234,7 +262,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
     if (!mounted) return;
     if (urls.isEmpty) {
       setState(() => _videoLoading = false);
-      _snack('Bu ilana ait video bulunmamaktadır.');
+      KampusToast.bilgi('Bu ilanda video yok', mesaj: 'İlan sahibi yalnızca fotoğraf eklemiş.');
       return;
     }
     setState(() { _videoUrls = urls; _videoLoading = false; _showingVideo = true; });
@@ -252,15 +280,23 @@ class _PostDetailScreenState extends State<PostDetailScreen>
   }
 
   /// PostCard._goChat() karşılığı:
-  /// Ziyaretçi → uyarı, kendi ilanı → hiçbir şey yapma, başkasının → chat aç
+  /// Ziyaretçi → uyarı, kendi ilanı → hiçbir şey yapma, başkasının → chat aç.
+  /// Sohbete ilan kartı da eklenir; karşı taraf hangi ilandan yazıldığını görür.
   void _openChat({String? teklifMesaj}) {
     if (_uid == null)  { _guestUyari(); return; }
     if (_isOwn)        return; // kendi ilanına mesaj atmaz
+    final post = _post;
+    if (post == null) return;
     Navigator.push(context, MaterialPageRoute(
       builder: (_) => ChatScreen(
-        hedefUserId: _post?.userId ?? '',
-        kategori: _post?.kategori,
+        hedefUserId: post.userId ?? '',
+        kategori: post.kategori,
         teklifMesaj: teklifMesaj,
+        teklifPostId: post.documentId,
+        teklifPostBaslik: post.aciklama,
+        teklifPostResim: IlanMetinleri.kapakResmi(post),
+        teklifPostFiyat: IlanMetinleri.sohbetFiyati(post),
+        teklifPostTuru: post.paylasimTuru,
       ),
     ));
   }
@@ -301,26 +337,84 @@ class _PostDetailScreenState extends State<PostDetailScreen>
     );
   }
 
-  void _openOptions() {
-    PostOptionsBottomSheet.show(
+  Future<void> _openOptions() async {
+    final post = _post;
+    if (post == null) return;
+    final sonuc = await PostOptionsBottomSheet.show(
       context: context,
-      postId:   _post?.documentId ?? '',
-      isOwner:  _isOwn,
-      ownerId:  _post?.userId ?? '',
-      kategori: _post?.kategori,
+      postId:       post.documentId ?? '',
+      isOwner:      _isOwn,
+      ownerId:      post.userId ?? '',
+      kategori:     post.kategori,
+      postTitle:    post.aciklama,
+      paylasimTuru: post.paylasimTuru,
+      kayipTuru:    post.kayipTuru,
+      durum:        post.durum,
     );
+    if (!mounted) return;
+    switch (sonuc) {
+      // İlan artık yok ya da sahibi engellendi: bu sayfada kalmanın anlamı yok.
+      case PostSecenekSonucu.silindi:
+      case PostSecenekSonucu.engellendi:
+        Navigator.of(context).pop();
+      case PostSecenekSonucu.duzenlendi:
+        await _yenidenYukle();
+      case PostSecenekSonucu.durumDegisti: // olay dinleyicisi günceller
+      case null:
+        break;
+    }
   }
 
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(msg),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        margin: const EdgeInsets.all(16),
-      ));
+  /// İlan sahibinin alt çubuktaki "Satıldı olarak işaretle" / "Yeniden
+  /// Yayına Al" düğmesi.
+  Future<void> _durumuDegistir(Post post) async {
+    if (_durumIsleniyor || post.documentId == null) return;
+    final id = post.documentId!;
+    if (post.tamamlandi) {
+      setState(() => _durumIsleniyor = true);
+      await IlanDurumAkisi.yenidenAc(id);
+    } else {
+      await IlanDurumAkisi.tamamla(
+        context,
+        postId: id,
+        paylasimTuru: post.paylasimTuru,
+        kayipTuru: post.kayipTuru,
+        onaylandi: () {
+          if (mounted) setState(() => _durumIsleniyor = true);
+        },
+      );
+    }
+    if (mounted) setState(() => _durumIsleniyor = false);
+  }
+
+  /// Düzenlemeden sonra ilanı sessizce tazeler; olmazsa eski hâli kalır.
+  Future<void> _yenidenYukle() async {
+    final id = _post?.documentId ?? widget.postId;
+    if (id == null || id.isEmpty) return;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('Posts')
+          .doc(id)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      final data = snap.data();
+      if (data == null) {
+        Navigator.of(context).pop();
+        return;
+      }
+      final post = Post.fromMap(Map<String, dynamic>.from(data), snap.id);
+      if (post == null) return;
+      // Videolar değişmiş olabilir: açık oynatıcıyı kapat, yenisi istenince yüklensin.
+      if (_showingVideo) VideoPlayerManager.instance.clearActive(id);
+      setState(() {
+        _post = post;
+        _showingVideo = false;
+        _videoUrls = [];
+      });
+    } catch (e) {
+      debugPrint('İlan yenilenemedi: $e');
+    }
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -404,9 +498,10 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                   child: Column(
                     children: [
                       _buildPriceStrip(post, showFiyat),
+                      if (post.tamamlandi) _buildTamamlandiKarti(post),
                       _buildOwnerCard(post),
-                      if (post.paylasimTuru == 'Kayıp Eşya')
-                        _buildKayipBanner(),
+                      if (post.paylasimTuru == 'Kayıp Eşya' && !post.tamamlandi)
+                        _buildKayipBanner(post),
                       _buildDescriptionCard(post),
                       if (post.konum != null && post.konum!.isNotEmpty)
                         _buildLocationCard(post),
@@ -455,13 +550,16 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                             videoUrl: url, playbackPosition: pos))),
                 onClose: () => setState(() => _showingVideo = false),
               )
-            : ImageSlider(
-                key: ValueKey(post.documentId ?? ''),
-                imageUrls: post.gosterilecekResimler ?? [],
-                videoResimUrls: post.videoResim ?? [],
-                height: 340,
-                onImageTap: _openImageDetail,
-                onVideoThumbnailTap: _toggleVideo,
+            : _soluk(
+                post.tamamlandi,
+                ImageSlider(
+                  key: ValueKey(post.documentId ?? ''),
+                  imageUrls: post.gosterilecekResimler ?? [],
+                  videoResimUrls: post.videoResim ?? [],
+                  height: 340,
+                  onImageTap: _openImageDetail,
+                  onVideoThumbnailTap: _toggleVideo,
+                ),
               ),
 
         // Üst gradient (geri & options butonları için)
@@ -479,10 +577,23 @@ class _PostDetailScreenState extends State<PostDetailScreen>
           ),
         ),
 
-        // İlan türü etiketi (sol alt)
+        // İlan türü etiketi (sol alt) + tamamlandıysa rozeti
         Positioned(
           bottom: 16, left: 16,
-          child: _TypePill(paylasimTuru: post.paylasimTuru ?? ''),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _TypePill(paylasimTuru: post.paylasimTuru ?? ''),
+              if (post.tamamlandi) ...[
+                const SizedBox(width: 8),
+                IlanTamamlandiRozeti(
+                  etiket: IlanMetinleri.tamamlandiEtiketi(
+                      post.paylasimTuru, post.kayipTuru),
+                  buyuk: true,
+                ),
+              ],
+            ],
+          ),
         ),
 
         // Video geçiş butonu (sağ alt) — sadece video varsa göster
@@ -616,14 +727,16 @@ class _PostDetailScreenState extends State<PostDetailScreen>
             children: [
               if (showFiyat) ...[
                 Text(price,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 30,
                         fontWeight: FontWeight.w900,
-                        color: AppColors.success,
+                        color: post.tamamlandi ? _kSlate : AppColors.success,
+                        decoration: post.tamamlandi ? TextDecoration.lineThrough : null,
+                        decorationColor: _kSlate,
                         letterSpacing: -1)),
                 const Spacer(),
-                // Teklif Ver: sadece kendi ilanı DEĞİLSE göster (PostCard mantığı)
-                if (!_isOwn)
+                // Teklif Ver: başkasının ve hâlâ satıştaki ilanında
+                if (!_isOwn && !post.tamamlandi)
                   GestureDetector(
                     onTap: _openOffer,
                     child: Container(
@@ -652,7 +765,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                   padding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   decoration: BoxDecoration(
-                    color: post.paylasimTuru == 'Bağış'
+                    color: post.paylasimTuru == 'Bağış' || post.tamamlandi
                         ? AppColors.successSoft
                         : AppColors.warningSoft,
                     borderRadius: BorderRadius.circular(10),
@@ -661,7 +774,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                       style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w800,
-                          color: post.paylasimTuru == 'Bağış'
+                          color: post.paylasimTuru == 'Bağış' || post.tamamlandi
                               ? AppColors.success
                               : AppColors.warning)),
                 ),
@@ -769,8 +882,84 @@ class _PostDetailScreenState extends State<PostDetailScreen>
     );
   }
 
+  // ── Tamamlandı kartı ──────────────────────────────────────────────────────
+  // Sahibine nerede durduğunu ve geri alma yolunu, ziyaretçiye ilanın artık
+  // aktif olmadığını söyler.
+  Widget _buildTamamlandiKarti(Post post) {
+    final etiket = IlanMetinleri.tamamlandiEtiketi(post.paylasimTuru, post.kayipTuru);
+    final tarih = post.tamamlanmaTarihi;
+    final ne = tarih == null ? '' : ' (${_gunOnce(tarih)})';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: _isOwn
+          ? KampusIpucu(
+              ton: KampusTon.basari,
+              ikon: Icons.check_circle_rounded,
+              baslik: 'İlanın "$etiket" olarak işaretli$ne',
+              mesaj: 'Akışta görünmüyor; profilinde rozetiyle duruyor. '
+                  'Yanlışlıkla işaretlediysen yeniden yayına alabilirsin.',
+              aksiyonlar: [
+                KampusIpucuAksiyonu(
+                  etiket: 'Yeniden Yayına Al',
+                  ikon: Icons.replay_rounded,
+                  onTap: () => _durumuDegistir(post),
+                ),
+              ],
+            )
+          : KampusIpucu(
+              ton: KampusTon.basari,
+              ikon: Icons.check_circle_rounded,
+              baslik: IlanMetinleri.tamamlandiBasligi(post.paylasimTuru, post.kayipTuru) + ne,
+              mesaj: post.isKayipEsya
+                  ? 'Bu ilan artık aktif değil. Yardım etmek isteyen herkese teşekkürler.'
+                  : 'Bu ilan artık aktif değil. Benzer ilanlar için akışa göz atabilirsin.',
+            ),
+    );
+  }
+
+  static String _gunOnce(DateTime t) {
+    final gun = DateTime.now().difference(t).inDays;
+    return switch (gun) {
+      <= 0 => 'bugün',
+      1 => 'dün',
+      < 30 => '$gun gün önce',
+      _ => '${gun ~/ 30} ay önce',
+    };
+  }
+
   // ── Kayıp Eşya özel banner ────────────────────────────────────────────────
-  Widget _buildKayipBanner() {
+  // Bulunan eşyada sahibine, kaybolan eşyada görene seslenir.
+  Widget _buildKayipBanner(Post post) {
+    final maskeli = IlanMetinleri.maskeliIsim(post.kayipEsyaSahibi);
+    final (IconData ikon, String baslik, String metin) = switch (post.kayipTuru) {
+      'buldum' when _isOwn => (
+          Icons.inventory_2_rounded,
+          'Bulduğun eşyanın ilanı',
+          'Eşyayı sahibine ulaştırınca ilanını kaldırabilirsin. İyiliğin için teşekkürler.',
+        ),
+      'buldum' => (
+          Icons.inventory_2_rounded,
+          'Bu eşya bulundu, sahibini arıyor',
+          maskeli.isNotEmpty
+              ? 'Üzerinde "$maskeli" yazıyor. Senin ise ilan sahibine yaz; eşyayı tarif etmen teslimi kolaylaştırır.'
+              : 'Eşya senin mi? İlan sahibine yaz; eşyayı tarif etmen teslimi kolaylaştırır.',
+        ),
+      'kaybettim' when _isOwn => (
+          Icons.search_rounded,
+          'Kayıp eşya ilanın yayında',
+          'Bildirimlerini açık tut; eşyanı gören ya da bulan biri sana hemen yazabilir.',
+        ),
+      'kaybettim' => (
+          Icons.search_rounded,
+          'Bu eşya kayıp, sahibi arıyor',
+          'Gördüysen ya da bulduysan ilan sahibine yazman onu çok sevindirir.',
+        ),
+      _ => (
+          Icons.search_rounded,
+          'Kayıp Eşya İlanı',
+          'Bu eşyayı gördüyseniz lütfen ilan sahibiyle iletişime geçin.',
+        ),
+    };
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
@@ -781,10 +970,10 @@ class _PostDetailScreenState extends State<PostDetailScreen>
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.warning.withOpacity(0.35), width: 1.5),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.35), width: 1.5),
         boxShadow: [
           BoxShadow(
-            color: AppColors.warning.withOpacity(0.12),
+            color: AppColors.warning.withValues(alpha: 0.12),
             blurRadius: 14,
             offset: const Offset(0, 4),
           ),
@@ -795,26 +984,25 @@ class _PostDetailScreenState extends State<PostDetailScreen>
           Container(
             width: 46, height: 46,
             decoration: BoxDecoration(
-              color: AppColors.warning.withOpacity(0.18),
+              color: AppColors.warning.withValues(alpha: 0.18),
               borderRadius: BorderRadius.circular(14),
             ),
-            child: const Icon(Icons.search_rounded,
-                color: AppColors.warning, size: 26),
+            child: Icon(ikon, color: AppColors.warning, size: 26),
           ),
           const SizedBox(width: 14),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Kayıp Eşya İlanı',
-                    style: TextStyle(
+                Text(baslik,
+                    style: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w800,
                         color: Color(0xFF7A4F00))),
-                SizedBox(height: 4),
+                const SizedBox(height: 4),
                 Text(
-                  'Bu eşyayı gördüyseniz lütfen ilan sahibiyle iletişime geçin.',
-                  style: TextStyle(
+                  metin,
+                  style: const TextStyle(
                       fontSize: 12,
                       color: Color(0xFF9A6F00),
                       height: 1.45),
@@ -1023,7 +1211,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                          color: const Color(0xFF6366F1).withOpacity(0.30),
+                          color: const Color(0xFF6366F1).withValues(alpha: 0.30),
                           blurRadius: 12,
                           offset: const Offset(0, 4))
                     ],
@@ -1162,7 +1350,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                       color: AppColors.accentSoft,
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
-                          color: AppColors.accent.withOpacity(0.15),
+                          color: AppColors.accent.withValues(alpha: 0.15),
                           width: 1),
                     ),
                     child: Row(
@@ -1172,7 +1360,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                             style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w800,
-                                color: AppColors.accent.withOpacity(0.6))),
+                                color: AppColors.accent.withValues(alpha: 0.6))),
                         Text(entry.value,
                             style: const TextStyle(
                                 fontSize: 12,
@@ -1293,7 +1481,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
         color: Colors.white,
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withOpacity(0.08),
+              color: Colors.black.withValues(alpha: 0.08),
               blurRadius: 20,
               offset: const Offset(0, -4))
         ],
@@ -1318,7 +1506,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: _isFavorite
-                        ? AppColors.error.withOpacity(0.3)
+                        ? AppColors.error.withValues(alpha: 0.3)
                         : AppColors.border,
                   ),
                 ),
@@ -1336,54 +1524,112 @@ class _PostDetailScreenState extends State<PostDetailScreen>
 
           Expanded(
             child: _isOwn
-                ? _buildOwnerTag()
-                : _buildContactBtn(isKayip: isKayip),
+                ? _buildSahipEylemi(post)
+                : _buildContactBtn(post, isKayip: isKayip),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildOwnerTag() {
-    return Container(
-      height: 52,
-      decoration: BoxDecoration(
-        color: AppColors.accentSoft,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.accent.withOpacity(0.2)),
-      ),
-      child: const Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.storefront_outlined,
-              color: AppColors.accent, size: 20),
-          SizedBox(width: 8),
-          Text('Bu sizin ilanınız',
-              style: TextStyle(
-                  color: AppColors.accent,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700)),
-        ],
+  /// Sahibinin alt çubuğu: ilanın sonraki adımı tek dokunuşta.
+  /// Aktifken "Satıldı olarak işaretle", tamamlandıysa "Yeniden Yayına Al".
+  Widget _buildSahipEylemi(Post post) {
+    final tamamlandi = post.tamamlandi;
+    final etiket = tamamlandi
+        ? 'Yeniden Yayına Al'
+        : IlanMetinleri.tamamlaEylemi(post.paylasimTuru, post.kayipTuru);
+    final renk = tamamlandi ? AppColors.accent : Colors.white;
+    return Semantics(
+      button: true,
+      label: etiket,
+      child: GestureDetector(
+        onTap: _durumIsleniyor ? null : () => _durumuDegistir(post),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: const Cubic(0.25, 1, 0.5, 1),
+          height: 52,
+          decoration: BoxDecoration(
+            color: tamamlandi ? AppColors.accentSoft : null,
+            gradient: tamamlandi
+                ? null
+                : const LinearGradient(
+                    colors: [Color(0xFF047857), Color(0xFF0369A1)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+            borderRadius: BorderRadius.circular(16),
+            border: tamamlandi
+                ? Border.all(color: AppColors.accent.withValues(alpha: 0.2))
+                : null,
+            boxShadow: tamamlandi
+                ? null
+                : [
+                    BoxShadow(
+                      color: const Color(0xFF047857).withValues(alpha: 0.32),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (_durumIsleniyor)
+                SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: renk),
+                )
+              else
+                Icon(
+                  tamamlandi ? Icons.replay_rounded : Icons.check_circle_rounded,
+                  color: renk,
+                  size: 20,
+                ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  etiket,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: renk,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildContactBtn({bool isKayip = false}) {
-    final List<Color> gradientColors = isKayip
-        ? [const Color(0xFFF59E0B), const Color(0xFFD97706)]
-        : [_kNavy, const Color(0xFF312E81)];
-    final Color shadowColor = isKayip
-        ? const Color(0x60F59E0B)
-        : _kNavy.withOpacity(0.35);
-    final IconData btnIcon = isKayip
-        ? Icons.volunteer_activism_rounded
-        : Icons.chat_bubble_outline_rounded;
-    final String btnLabel = isKayip
-        ? 'Sahibiyle İletişime Geç'
-        : 'Satıcıyla İletişime Geç';
+  Widget _buildContactBtn(Post post, {bool isKayip = false}) {
+    final bitti = post.tamamlandi;
+    final List<Color> gradientColors = bitti
+        ? [const Color(0xFF475569), const Color(0xFF334155)]
+        : isKayip
+            ? [const Color(0xFFF59E0B), const Color(0xFFD97706)]
+            : [_kNavy, const Color(0xFF312E81)];
+    final Color shadowColor = bitti
+        ? const Color(0x33334155)
+        : isKayip
+            ? const Color(0x60F59E0B)
+            : _kNavy.withValues(alpha: 0.35);
+    final (IconData btnIcon, String btnLabel) = switch (post) {
+      _ when bitti             => (Icons.chat_bubble_outline_rounded, 'İlan Sahibine Yaz'),
+      _ when post.bulunanEsya  => (Icons.waving_hand_rounded, 'Bu Eşya Benim, Yaz'),
+      _ when post.kaybolanEsya => (Icons.volunteer_activism_rounded, 'Gördüm / Buldum, Yaz'),
+      _ when isKayip           => (Icons.volunteer_activism_rounded, 'Sahibiyle İletişime Geç'),
+      _ when post.isBagis      => (Icons.chat_bubble_outline_rounded, 'İlan Sahibine Yaz'),
+      _                        => (Icons.chat_bubble_outline_rounded, 'Satıcıyla İletişime Geç'),
+    };
 
     return GestureDetector(
-      onTap: () => _openChat(),
+      onTap: () => _openChat(teklifMesaj: bitti ? null : IlanMetinleri.ilkMesaj(post)),
       child: Container(
         height: 52,
         decoration: BoxDecoration(
@@ -1420,12 +1666,21 @@ class _PostDetailScreenState extends State<PostDetailScreen>
   //  YARDIMCI
   // ══════════════════════════════════════════════════════════════════════════
 
+  static Widget _soluk(bool soluk, Widget child) =>
+      soluk ? ColorFiltered(colorFilter: ilanTamamlandiFiltresi, child: child) : child;
+
   String _priceLabel(Post post) {
+    if (post.tamamlandi && (post.isBagis || post.isKayipEsya)) {
+      return IlanMetinleri.tamamlandiEtiketi(post.paylasimTuru, post.kayipTuru);
+    }
     if (post.paylasimTuru == 'Bağış') return 'Ücretsiz';
-    if (post.paylasimTuru == 'Kayıp Eşya') return 'Kayıp İlanı';
-    final f = post.fiyat;
-    if (f == null || f.trim().isEmpty || f == '-') return 'Fiyat belirtilmedi';
-    return '${f.trim()} ₺';
+    if (post.paylasimTuru == 'Kayıp Eşya') {
+      if (post.bulunanEsya) return 'Sahibini Arıyor';
+      if (post.kaybolanEsya) return 'Aranıyor';
+      return 'Kayıp İlanı';
+    }
+    // "1500" → "1.500 ₺" (okunamayan eski kayıtlar olduğu gibi gösterilir)
+    return IlanMetinleri.fiyat(post.fiyat) ?? 'Fiyat belirtilmedi';
   }
 
   BoxDecoration _cardDecoration() => BoxDecoration(
@@ -1433,7 +1688,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withOpacity(0.04),
+              color: Colors.black.withValues(alpha: 0.04),
               blurRadius: 12,
               offset: const Offset(0, 4))
         ],
@@ -1494,7 +1749,7 @@ class _TypePill extends StatelessWidget {
         child: Container(
           padding:
               const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          color: bg.withOpacity(0.9),
+          color: bg.withValues(alpha: 0.9),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

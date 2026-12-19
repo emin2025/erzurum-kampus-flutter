@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+import '../services/legal_service.dart';
 
 const _kBannerAdUnitId = 'ca-app-pub-6471838151370976/9707258808';
 
@@ -27,7 +28,7 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
 
     final ad = BannerAd(
       adUnitId: _kBannerAdUnitId,
-      request: const AdRequest(),
+      request: AdConsentService.instance.buildRequest(),
       size: size ?? AdSize.banner,
       listener: BannerAdListener(
         onAdLoaded: (ad) {

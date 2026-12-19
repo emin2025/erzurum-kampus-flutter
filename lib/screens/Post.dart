@@ -26,6 +26,22 @@ class Post {
   double? konumLat;
   double? konumLng;
 
+  /// Kayıp eşya yönü: 'buldum' | 'kaybettim' | null (eski ilan). Bkz. KayipTuru.
+  String? kayipTuru;
+
+  /// İlan durumu: alan yoksa 'aktif'. Bkz. IlanDurumu.
+  String durum = 'aktif';
+
+  /// İlan "tamamlandı" yapıldığı an (satıldı, teslim edildi…).
+  DateTime? tamamlanmaTarihi;
+
+  bool get tamamlandi => durum == 'tamamlandi';
+
+  bool get isKayipEsya => paylasimTuru == 'Kayıp Eşya';
+  bool get isBagis     => paylasimTuru == 'Bağış';
+  bool get bulunanEsya => isKayipEsya && kayipTuru == 'buldum';
+  bool get kaybolanEsya => isKayipEsya && kayipTuru == 'kaybettim';
+
   Post({
     required this.aciklama,
     required this.fiyat,
@@ -116,8 +132,14 @@ class Post {
       post.videolar        = _strList(data['videolar']) ?? [];
       post.konumLat        = (data['konumLat'] as num?)?.toDouble();
       post.konumLng        = (data['konumLng'] as num?)?.toDouble();
+      post.kayipTuru       = _str(data, 'kayipTuru');
+      post.durum           = _str(data, 'durum') ?? 'aktif';
+      post.tamamlanmaTarihi = switch (data['tamamlanmaTarihi']) {
+        final Timestamp t => t.toDate(),
+        _ => null,
+      };
       return post;
-    } catch (e, st) {
+    } catch (_) {
       return null;
     }
   }

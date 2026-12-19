@@ -5,18 +5,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
 import 'package:erzurum_kampus/screens/ImageDetailScreen.dart';
-import 'package:erzurum_kampus/screens/NotificationService.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
-
-const _kAdminUid = 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
+import 'package:erzurum_kampus/core/dostca_hata.dart';
+import 'package:erzurum_kampus/core/yonetici.dart';
+import 'package:erzurum_kampus/services/sohbet_mesajlari.dart';
+import 'package:erzurum_kampus/services/sohbet_temizleyici.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
+import 'package:erzurum_kampus/widgets/kullanici_sikayeti.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  MODEL: PostTeklif
@@ -29,13 +31,33 @@ class PostTeklif {
   final String? fiyat;
   final String? kategori;
 
+  /// İlanın paylaşım türü ('İkinci El Eşya' | 'Bağış' | 'Kayıp Eşya').
+  /// Eski mesajlarda yoktur.
+  final String? tur;
+
   const PostTeklif({
     required this.postId,
     required this.baslik,
     this.resimUrl,
     this.fiyat,
     this.kategori,
+    this.tur,
   });
+
+  /// Kartın üstündeki rozet: kayıp eşya ya da bağış sohbetine "teklif"
+  /// denmesin. Türü bilinmeyen eski mesajlar "Teklif" olarak kalır.
+  String get rozet => switch (tur) {
+        'Kayıp Eşya' => 'Kayıp Eşya',
+        'Bağış'      => 'Bağış',
+        _            => 'Teklif',
+      };
+
+  /// Rozetin ikonu — ilan verme ekranındaki tür ikonlarıyla aynı.
+  IconData get rozetIkonu => switch (tur) {
+        'Kayıp Eşya' => Icons.search_rounded,
+        'Bağış'      => Icons.volunteer_activism_rounded,
+        _            => Icons.sell_rounded,
+      };
 
   Map<String, dynamic> toMap() => {
         'postId': postId,
@@ -43,6 +65,7 @@ class PostTeklif {
         'resimUrl': resimUrl,
         'fiyat': fiyat,
         'kategori': kategori,
+        'tur': ?tur,
       };
 
   factory PostTeklif.fromMap(Map<String, dynamic> map) => PostTeklif(
@@ -51,7 +74,19 @@ class PostTeklif {
         resimUrl: map['resimUrl'],
         fiyat: map['fiyat'],
         kategori: map['kategori'],
+        tur: map['tur'] as String?,
       );
+}
+
+/// İlan/teklif kartında gösterilecek fiyat yazısı.
+/// Fiyat yoksa ('-' ya da boş) null döner ve satır gizlenir; sayısal değere ₺ eklenir;
+/// 'Ücretsiz' gibi bir yazı olduğu gibi gösterilir (önceden "- ₺" / "Ücretsiz ₺" çıkıyordu).
+String? teklifFiyatYazisi(String? fiyat) {
+  final v = fiyat?.trim();
+  if (v == null || v.isEmpty || v == '-') return null;
+  if (v.startsWith('₺') || v.endsWith('₺')) return v;
+  final sayisal = RegExp(r'^[\d.,\s]+$').hasMatch(v);
+  return sayisal ? '$v ₺' : v;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -68,6 +103,7 @@ class ChatScreen extends StatefulWidget {
     this.teklifPostBaslik,
     this.teklifPostResim,
     this.teklifPostFiyat,
+    this.teklifPostTuru,
   });
 
   final String hedefUserId;
@@ -77,6 +113,9 @@ class ChatScreen extends StatefulWidget {
   final String? teklifPostBaslik;
   final String? teklifPostResim;
   final String? teklifPostFiyat;
+
+  /// İlanın paylaşım türü; sohbetteki ilan kartının rozetini belirler.
+  final String? teklifPostTuru;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -89,6 +128,13 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   late final String _currentUserId;
   late final String _chatId;
 
+  /// initState kullanıcıyı bulamayıp erken dönerse false kalır; dispose
+  /// atanmamış alanlara dokunmasın diye.
+  bool _hazir = false;
+
+  /// Mesajlar: son pencere canlı, eskileri yukarı kaydırdıkça sayfa sayfa.
+  SohbetMesajlari? _mesajlar;
+
   // ── UI ────────────────────────────────────────────────────────────────────
   final TextEditingController _msgCtrl    = TextEditingController();
   final ScrollController       _scrollCtrl = ScrollController();
@@ -97,9 +143,10 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   // ── setState gerektiren (çok nadir değişen) state ─────────────────────────
   String  _hedefAd           = '';
   String? _hedefProfilUrl;
-  String? _hedefPushToken;
+  String? _depoProfilUrl;        // eski hesaplar: foto yalnızca Storage'da
+  bool    _profilFotoArandi  = false;
+  bool    _hedefSilinmis     = false;
   String  _benimAd           = '';
-  String  _oneSignalKey      = '';
   bool    _isBlockedByMe     = false;
   bool    _isBlockedByTarget = false;
   bool    _isUploadingImage  = false;
@@ -110,12 +157,13 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   final ValueNotifier<bool>    _isTypingNotif  = ValueNotifier(false);
   final ValueNotifier<bool>    _showScrollDown = ValueNotifier(false);
   final ValueNotifier<bool>    _isOnline       = ValueNotifier(false);
-  StreamSubscription?          _onlineSub;
+  StreamSubscription?          _hedefSub;
 
   // ── İç durum ──────────────────────────────────────────────────────────────
   bool _amITyping         = false;
   bool _initialScrollDone = false;
-  int  _lastDocCount      = 0;
+  String? _enYeniMesajId;
+  int  _otomatikYukleme   = 0;
   bool _hasPendingTeklif  = false;
   Map<String, dynamic>? _pendingReply; // yanıtlanacak mesaj önizlemesi
 
@@ -154,13 +202,13 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     }
     _currentUserId = user.uid;
     _chatId        = _genChatId(_currentUserId, widget.hedefUserId);
+    _hazir         = true;
 
-    _loadTargetUser();
+    _mesajlariBaslat();
+    _listenTargetUser();
     _loadCurrentUserName();
-    _loadApiKey();
     _listenBlockStatus();
     _listenTyping();
-    _listenOnlineStatus();
     // Kullanıcının aktif sohbetini Firestore'a yaz — bildirim filtresi için
     _db.collection('users').doc(_currentUserId)
         .update({'activeChat': _chatId}).catchError((_) {});
@@ -194,8 +242,9 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     _myBlockSub?.cancel();
     _targetBlockSub?.cancel();
     _typingSub?.cancel();
-    _onlineSub?.cancel();
+    _hedefSub?.cancel();
     _typingTimer?.cancel();
+    _mesajlar?.dispose();
     _fabAnim.dispose();
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
@@ -205,17 +254,19 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     _showScrollDown.dispose();
     _isOnline.dispose();
 
-    // Aktif sohbeti temizle
-    _db.collection('users').doc(_currentUserId)
-        .update({'activeChat': FieldValue.delete()}).catchError((_) {});
-    // Yazıyor göstergesini kapat
-    _db
-        .collection('typing')
-        .doc(_chatId)
-        .collection('users')
-        .doc(_currentUserId)
-        .delete()
-        .catchError((_) {});
+    if (_hazir) {
+      // Aktif sohbeti temizle
+      _db.collection('users').doc(_currentUserId)
+          .update({'activeChat': FieldValue.delete()}).catchError((_) {});
+      // Yazıyor göstergesini kapat
+      _db
+          .collection('typing')
+          .doc(_chatId)
+          .collection('users')
+          .doc(_currentUserId)
+          .delete()
+          .catchError((_) {});
+    }
     super.dispose();
   }
 
@@ -226,10 +277,13 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   void _onScroll() {
     if (!_scrollCtrl.hasClients) return;
     // reverse:true ile pixels==0 en yeni mesajlar, pixels>0 yukarı kaydırılmış
-    final notAtBottom = _scrollCtrl.position.pixels > 120;
+    final pos = _scrollCtrl.position;
+    final notAtBottom = pos.pixels > 120;
     if (_showScrollDown.value != notAtBottom) {
       _showScrollDown.value = notAtBottom;
     }
+    // Ters listede extentAfter = yukarıda (daha eski mesajlarda) kalan mesafe.
+    if (pos.extentAfter < 600) _mesajlar?.eskileriYukle();
   }
 
   void _scrollToBottom({bool animated = true}) {
@@ -245,29 +299,33 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     }
   }
 
-  // Yeni mesaj gelince scroll yönetimi
-  void _handleScrollAfterUpdate(int newCount) {
-    if (!_initialScrollDone && newCount > 0) {
+  // Yeni mesaj gelince scroll yönetimi. Sayıya değil en yeni mesajın
+  // kimliğine bakılır: eski mesajlar yüklenince ya da bir mesaj silinince
+  // liste kaymaz; yalnızca gerçekten yeni bir mesaj geldiğinde kayar.
+  void _handleScrollAfterUpdate(List<MesajBelgesi> gorunen) {
+    final enYeni = gorunen.isEmpty ? null : gorunen.first;
+    if (enYeni?.id == _enYeniMesajId) return;
+    final ilk = !_initialScrollDone;
+    _enYeniMesajId = enYeni?.id;
+    if (enYeni == null) return;
+    if (ilk) {
+      // reverse:true ile liste zaten en yeni mesajda (pixels=0) başlar
       _initialScrollDone = true;
-      _lastDocCount = newCount;
-      // reverse:true ile liste zaten en yeni mesajda (pixels=0) başlar, ek scroll gerekmez
       return;
     }
-
-    if (newCount > _lastDocCount) {
-      _lastDocCount = newCount;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scrollCtrl.hasClients) return;
-        // Kullanıcı en altta (yeni mesajlarda) ise otomatik kaydır
-        if (_scrollCtrl.position.pixels < 200) {
-          _scrollCtrl.animateTo(
-            0,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeOut,
-          );
-        }
-      });
-    }
+    final benim = enYeni.data()?['senderId'] == _currentUserId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      // Kendi mesajımda ya da zaten aşağıdaysam en alta kaydır; yukarıda
+      // eski mesajları okuyorsam yerimden etme.
+      if (benim || _scrollCtrl.position.pixels < 200) {
+        _scrollCtrl.animateTo(
+          0,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -306,64 +364,90 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   String _genChatId(String a, String b) =>
       a.compareTo(b) < 0 ? '${a}_$b' : '${b}_$a';
 
-  Future<void> _loadTargetUser() async {
+  CollectionReference<Map<String, dynamic>> get _mesajRef =>
+      _db.collection('chats').doc(_chatId).collection('messages');
+
+  bool get _yoneticiyleSohbet => Yonetici.mi(widget.hedefUserId);
+
+  /// Mesaj yazılamıyor mu? (engel ya da kapatılmış hesap)
+  bool get _girisKapali => _hedefSilinmis || _isBlockedByMe || _isBlockedByTarget;
+
+  /// Başlıkta ve uyarılarda kullanılacak ad.
+  String get _gorunenAd {
+    if (_hedefSilinmis) return 'Silinmiş hesap';
+    return _hedefAd.isNotEmpty ? _hedefAd : 'Bu kullanıcı';
+  }
+
+  void _mesajlariBaslat() {
+    _mesajlar?.dispose();
+    _otomatikYukleme = 0;
+    _mesajlar = SohbetMesajlari(_mesajRef)..baslat();
+  }
+
+  static String? _dolu(Object? v) =>
+      v is String && v.trim().isNotEmpty ? v.trim() : null;
+
+  /// Karşı tarafın belgesi tek dinleyiciyle izlenir: ad, fotoğraf ve
+  /// çevrimiçi durumu. (Eskiden ad için ayrı bir okuma, her mesajda bir okuma
+  /// daha ve çevrimiçi için ayrı bir dinleyici vardı.) Belge sunucuda yoksa
+  /// hesap silinmiştir.
+  void _listenTargetUser() {
+    _hedefSub = _db
+        .collection('users')
+        .doc(widget.hedefUserId)
+        .snapshots()
+        .listen((s) {
+      if (!mounted) return;
+      if (!s.exists) {
+        // Önbellekten gelen "yok" cevabı yanıltıcı olabilir; ancak sunucu
+        // da yok diyorsa hesap kapatılmıştır.
+        if (!s.metadata.isFromCache && !_hedefSilinmis) {
+          _isOnline.value = false;
+          setState(() => _hedefSilinmis = true);
+        }
+        return;
+      }
+      final d   = s.data() ?? const <String, dynamic>{};
+      final ad  = '${_dolu(d['ad']) ?? ''} ${_dolu(d['soyad']) ?? ''}'.trim();
+      final url = _dolu(d['profilResmiUrl']) ?? _dolu(d['photoUrl']) ?? _depoProfilUrl;
+      _isOnline.value = d['isOnline'] as bool? ?? false;
+
+      final yeniAd = ad.isNotEmpty ? ad : (_dolu(d['tamAd']) ?? '');
+      if (yeniAd != _hedefAd || url != _hedefProfilUrl || _hedefSilinmis) {
+        setState(() {
+          _hedefAd        = yeniAd;
+          _hedefProfilUrl = url;
+          _hedefSilinmis  = false;
+        });
+      }
+      if (url == null && !_profilFotoArandi) {
+        _profilFotoArandi = true;
+        _profilFotosunuDepodaAra();
+      }
+    }, onError: (Object e) => debugPrint('Karşı kullanıcı dinlenemedi: $e'));
+  }
+
+  /// Fotoğraf adresi belgeye yazılmamış eski hesaplar için tek seferlik arama.
+  Future<void> _profilFotosunuDepodaAra() async {
     try {
-      final doc = await _db.collection('users').doc(widget.hedefUserId).get();
-      if (!doc.exists || !mounted) return;
-      final d   = doc.data() as Map<String, dynamic>? ?? {};
-      final ad  = d['ad']    as String? ?? '';
-      final soy = d['soyad'] as String? ?? '';
-      _hedefPushToken = d['pushToken'] as String?;
-
-      setState(() => _hedefAd = '$ad $soy'.trim());
-
-      try {
-        final url = await FirebaseStorage.instance
-            .ref('profil_images/${widget.hedefUserId}_.jpg')
-            .getDownloadURL();
-        if (mounted) setState(() => _hedefProfilUrl = url);
-      } catch (_) {}
-    } catch (_) {}
+      final url = await FirebaseStorage.instance
+          .ref('profil_images/${widget.hedefUserId}_.jpg')
+          .getDownloadURL();
+      if (!mounted) return;
+      _depoProfilUrl = url;
+      setState(() => _hedefProfilUrl ??= url);
+    } catch (_) {
+      // Fotoğrafı yok; varsayılan avatar kalır.
+    }
   }
 
   Future<void> _loadCurrentUserName() async {
     try {
       final doc = await _db.collection('users').doc(_currentUserId).get();
       if (!doc.exists) return;
-      final d   = doc.data() as Map<String, dynamic>? ?? {};
-      final ad  = d['ad']    as String? ?? '';
-      final soy = d['soyad'] as String? ?? '';
-      _benimAd = '$ad $soy'.trim();
-    } catch (_) {}
-  }
-
-  Future<void> _loadApiKey() async {
-    try {
-      final rc = FirebaseRemoteConfig.instance;
-      await rc.fetchAndActivate();
-      _oneSignalKey = rc.getString('onesignal_rest_api_key');
-    } catch (_) {}
-  }
-
-  Future<void> _sendChatNotification(String icerik) async {
-    if (_hedefPushToken == null || _hedefPushToken!.isEmpty) return;
-    if (_oneSignalKey.isEmpty) await _loadApiKey();
-    if (_oneSignalKey.isEmpty) return;
-
-    // Alıcı bu sohbette açıksa bildirim gönderme
-    try {
-      final doc = await _db.collection('users').doc(widget.hedefUserId).get();
-      if ((doc.data()?['activeChat'] as String?) == _chatId) return;
-    } catch (_) {}
-
-    try {
-      await NotificationService.instance.sendMesajBildirimi(
-        hedefPushToken:      _hedefPushToken!,
-        gonderenAd:          _benimAd.isNotEmpty ? _benimAd : 'Biri',
-        gonderenUserId:      _currentUserId,
-        mesaj:               icerik,
-        oneSignalRestApiKey: _oneSignalKey,
-      );
+      final d   = doc.data() ?? const <String, dynamic>{};
+      final ad  = '${_dolu(d['ad']) ?? ''} ${_dolu(d['soyad']) ?? ''}'.trim();
+      _benimAd  = ad.isNotEmpty ? ad : (_dolu(d['tamAd']) ?? '');
     } catch (_) {}
   }
 
@@ -403,7 +487,8 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         .doc(_currentUserId);
 
     if (isTyping) {
-      ref.set({'typing': true, 'ts': FieldValue.serverTimestamp()});
+      ref.set({'typing': true, 'ts': FieldValue.serverTimestamp()})
+          .catchError((Object e) => debugPrint('Yazıyor bilgisi yazılamadı: $e'));
       _typingTimer = Timer(const Duration(seconds: 3), () {
         ref.delete().catchError((_) {});
         _amITyping = false;
@@ -411,17 +496,6 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     } else {
       ref.delete().catchError((_) {});
     }
-  }
-
-  void _listenOnlineStatus() {
-    _onlineSub = _db
-        .collection('users')
-        .doc(widget.hedefUserId)
-        .snapshots()
-        .listen((s) {
-      final data = s.data() ?? {};
-      _isOnline.value = data['isOnline'] as bool? ?? false;
-    });
   }
 
   void _listenTyping() {
@@ -442,7 +516,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────────────────────────
 
   Future<void> _sendMessage({String? imageUrl}) async {
-    if (_isBlockedByMe || _isBlockedByTarget) return;
+    if (_girisKapali) return;
 
     final text    = _msgCtrl.text.trim();
     final isImage = imageUrl != null;
@@ -464,6 +538,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         resimUrl: widget.teklifPostResim,
         fiyat   : widget.teklifPostFiyat,
         kategori: widget.kategori,
+        tur     : widget.teklifPostTuru,
       );
 
       final teklifData = {
@@ -477,16 +552,20 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         'seen'       : false,
         'messageId'  : _db.collection('chats').doc().id,
         'deletedFor' : <String>[],
+        // Bildirimi sunucu gönderir (functions/index.js). Eski sürümler bu
+        // alanı yazmaz; onların bildirimini kendileri gönderir.
+        'sunucuBildirimi': true,
       };
 
-      await _db
-          .collection('chats')
-          .doc(_chatId)
-          .collection('messages')
-          .add(teklifData);
-      _updateInbox('📦 Teklif: ${teklif.baslik}', ts);
-      _sendChatNotification('📦 Teklif: ${teklif.baslik}').catchError((_) {});
+      // Önizleme hemen kapanır; aynı ilan iki kez gönderilmesin.
       if (mounted) setState(() => _hasPendingTeklif = false);
+      try {
+        await _mesajRef.add(teklifData);
+      } catch (e) {
+        _gonderilemedi(e, metin: text, teklif: true);
+        return;
+      }
+      _gelenKutulariniGuncelle('${teklif.rozet}: ${teklif.baslik}', ts);
       return;
     }
 
@@ -508,16 +587,52 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       'recalled'   : false,
       'messageId'  : _db.collection('chats').doc().id,
       'deletedFor' : <String>[],
-      if (replySnap != null) 'replyTo': replySnap,
+      'replyTo'    : ?replySnap,
+      'sunucuBildirimi': true,
     };
 
-    await _db
-        .collection('chats')
-        .doc(_chatId)
-        .collection('messages')
-        .add(msgData);
-    _updateInbox(isImage ? '📷 Resim' : text, ts);
-    _sendChatNotification(isImage ? '📷 Resim gönderdi' : text).catchError((_) {});
+    try {
+      await _mesajRef.add(msgData);
+    } catch (e) {
+      _gonderilemedi(e, metin: isImage ? null : text, yanit: replySnap);
+      return;
+    }
+    _gelenKutulariniGuncelle(isImage ? '📷 Resim' : text, ts);
+  }
+
+  /// Gönderim reddedildiyse yazılanı kaybettirme: metni, yanıtı ve ilan
+  /// kartını geri koy, ne olduğunu nazikçe söyle. (Çevrimdışıyken Firestore
+  /// mesajı sıraya alır; bu yalnızca gerçek retlerde çalışır.)
+  void _gonderilemedi(Object e,
+      {String? metin, bool teklif = false, Map<String, dynamic>? yanit}) {
+    debugPrint('Mesaj gönderilemedi: $e');
+    if (!mounted) return;
+    setState(() {
+      if (teklif) _hasPendingTeklif = true;
+      if (yanit != null) _pendingReply ??= yanit;
+    });
+    final geriKondu = metin != null && metin.isNotEmpty && _msgCtrl.text.trim().isEmpty;
+    if (geriKondu) {
+      _msgCtrl.text      = metin;
+      _msgCtrl.selection = TextSelection.collapsed(offset: metin.length);
+    }
+    _hasText.value = _msgCtrl.text.trim().isNotEmpty || _hasPendingTeklif;
+    final yetki = e is FirebaseException && e.code == 'permission-denied';
+    KampusToast.hata(
+      'Mesajın gönderilemedi',
+      mesaj: yetki
+          ? 'Bu kişiye şu an mesaj gönderilemiyor.'
+          : geriKondu
+              ? 'Yazdığını kutuda bıraktık. ${DostcaHata.metin(e)}'
+              : DostcaHata.metin(e),
+    );
+  }
+
+  /// Gelen kutusu güncellemesi arka planda; başarısız olursa mesaj yine
+  /// gitmiştir, yalnızca listedeki önizleme eski kalır.
+  void _gelenKutulariniGuncelle(String sonMesaj, int ts) {
+    _updateInbox(sonMesaj, ts).catchError(
+        (Object e) => debugPrint('Gelen kutusu güncellenemedi: $e'));
   }
 
   Future<void> _updateInbox(String lastMsg, int ts) async {
@@ -556,19 +671,37 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   // ── Resim yükleme ─────────────────────────────────────────────────────────
 
   Future<void> _pickImage() async {
-    final picker = ImagePicker();
-    final file   = await picker.pickImage(source: ImageSource.gallery, imageQuality: 75);
-    if (file == null) return;
+    if (_girisKapali) return;
+    final XFile? file;
+    try {
+      // 1600 px ve %80 kalite sohbet için fazlasıyla net; yükleme hızlanır,
+      // depolama maliyeti düşer.
+      file = await ImagePicker().pickImage(
+        source      : ImageSource.gallery,
+        maxWidth    : 1600,
+        maxHeight   : 1600,
+        imageQuality: 80,
+      );
+    } on PlatformException catch (e) {
+      debugPrint('Galeri açılamadı: $e');
+      KampusToast.uyari('Galeriye erişilemedi',
+          mesaj: 'Ayarlar’dan fotoğraf iznini açıp tekrar dener misin?',
+          ikon: Icons.photo_library_outlined);
+      return;
+    }
+    if (file == null || !mounted) return;
 
     setState(() => _isUploadingImage = true);
     try {
       final ref = FirebaseStorage.instance.ref(
           'chat_images/$_currentUserId/${DateTime.now().millisecondsSinceEpoch}.jpg');
-      await ref.putFile(File(file.path));
+      await ref.putFile(
+          File(file.path), SettableMetadata(contentType: 'image/jpeg'));
       final url = await ref.getDownloadURL();
       await _sendMessage(imageUrl: url);
-    } catch (_) {
-      _snack('Resim yüklenemedi.');
+    } catch (e) {
+      debugPrint('Sohbet fotoğrafı yüklenemedi: $e');
+      KampusToast.hata('Fotoğraf gönderilemedi', mesaj: DostcaHata.metin(e));
     } finally {
       if (mounted) setState(() => _isUploadingImage = false);
     }
@@ -607,8 +740,9 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         'postTeklif' : null,
         'messageType': 'text',
       });
-    } catch (_) {
-      _snack('Mesaj geri alınamadı.');
+      _mesajlar?.tazele(ref);
+    } catch (e) {
+      KampusToast.hata('Mesaj geri alınamadı', mesaj: DostcaHata.metin(e));
     }
   }
 
@@ -624,7 +758,10 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       } else {
         await ref.update({'reactions.$_currentUserId': emoji});
       }
-    } catch (_) {}
+      _mesajlar?.tazele(ref);
+    } catch (e) {
+      KampusToast.hata('Tepkin eklenemedi', mesaj: DostcaHata.metin(e));
+    }
   }
 
   // ── Mesaj silme ───────────────────────────────────────────────────────────
@@ -634,23 +771,36 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       await ref.update({
         'deletedFor': FieldValue.arrayUnion([_currentUserId]),
       });
-    } catch (_) {
-      _snack('Mesaj silinemedi.');
+      _mesajlar?.tazele(ref);
+    } catch (e) {
+      KampusToast.hata('Mesaj silinemedi', mesaj: DostcaHata.metin(e));
     }
   }
 
   // ── Engelleme ─────────────────────────────────────────────────────────────
 
+  DocumentReference<Map<String, dynamic>> get _engelRef => _db
+      .collection('users')
+      .doc(_currentUserId)
+      .collection('blockedUsers')
+      .doc(widget.hedefUserId);
+
   Future<void> _toggleBlock() async {
+    if (_yoneticiyleSohbet) return;
     if (_isBlockedByMe) {
       // Engeli kaldırmak için onay gerekmez
-      await _db
-          .collection('users')
-          .doc(_currentUserId)
-          .collection('blockedUsers')
-          .doc(widget.hedefUserId)
-          .delete();
-      if (mounted) _snack('Engel kaldırıldı.');
+      try {
+        final ulasti = await DostcaHata.yaz(_engelRef.delete());
+        KampusToast.basari(
+          'Engel kaldırıldı',
+          mesaj: ulasti
+              ? '$_gorunenAd ile yeniden mesajlaşabilirsin.'
+              : 'Bağlantı gelince tamamlanacak.',
+          ikon: Icons.lock_open_rounded,
+        );
+      } catch (e) {
+        KampusToast.hata('Engel kaldırılamadı', mesaj: DostcaHata.metin(e));
+      }
     } else {
       // Engellemeden önce onay iste
       final confirmed = await showDialog<bool>(
@@ -660,7 +810,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           title  : const Text('Kullanıcıyı Engelle',
               style: TextStyle(fontWeight: FontWeight.w800)),
           content: Text(
-            '$_hedefAd adlı kullanıcıyı engellerseniz mesajlaşamazsınız.\nEngeli ayarlardan kaldırabilirsiniz.',
+            '$_gorunenAd ile artık mesajlaşamazsınız ve ilanlarını görmezsiniz.\nEngeli istediğin zaman buradan ya da ayarlardan kaldırabilirsin.',
             style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.5),
           ),
           actions: [
@@ -685,26 +835,32 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       );
       if (confirmed != true || !mounted) return;
 
-      await _db
-          .collection('users')
-          .doc(_currentUserId)
-          .collection('blockedUsers')
-          .doc(widget.hedefUserId)
-          .set({'timestamp': FieldValue.serverTimestamp()});
-      if (mounted) _snack('Kullanıcı engellendi.');
+      try {
+        final ulasti = await DostcaHata.yaz(
+            _engelRef.set({'timestamp': FieldValue.serverTimestamp()}));
+        KampusToast.bilgi(
+          '$_gorunenAd engellendi',
+          mesaj: ulasti
+              ? 'Sana mesaj gönderemez. Bir sorun yaşadıysan menüden şikâyet de edebilirsin.'
+              : 'Bağlantı gelince tamamlanacak.',
+          ikon: Icons.block_rounded,
+        );
+      } catch (e) {
+        KampusToast.hata('Kullanıcı engellenemedi', mesaj: DostcaHata.metin(e));
+      }
     }
   }
 
   // ── Sohbeti sil ───────────────────────────────────────────────────────────
 
-  void _deleteChat() async {
+  Future<void> _deleteChat() async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         shape  : RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title  : const Text('Sohbeti Temizle'),
         content: Text(
-            '$_hedefAd ile sohbeti sadece sizin için silmek istiyor musunuz?'),
+            '$_gorunenAd ile olan mesajlar yalnızca senin için silinir; karşı tarafta kalır.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -715,48 +871,22 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         ],
       ),
     );
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
 
     try {
-      final msgs  = await _db
-          .collection('chats')
-          .doc(_chatId)
-          .collection('messages')
-          .get();
-      final batch = _db.batch();
-      for (final doc in msgs.docs) {
-        final List<dynamic> df = doc.data()['deletedFor'] ?? [];
-        if (!df.contains(_currentUserId)) {
-          batch.update(doc.reference, {
-            'deletedFor': FieldValue.arrayUnion([_currentUserId]),
-          });
-        }
-      }
-      batch.delete(_db
-          .collection('users')
-          .doc(_currentUserId)
-          .collection('inbox')
-          .doc(widget.hedefUserId));
-      await batch.commit();
-      if (mounted) {
-        _snack('Sohbet temizlendi.');
-        Navigator.pop(context);
-      }
+      final cevrimici = await SohbetTemizleyici.temizle(
+          benim: _currentUserId, diger: widget.hedefUserId, db: _db);
+      KampusToast.basari(
+        'Sohbet temizlendi',
+        mesaj: cevrimici
+            ? 'Mesajlar yalnızca senin için silindi.'
+            : 'Bağlantı gelince tamamlanacak.',
+        ikon: Icons.cleaning_services_rounded,
+      );
+      if (mounted) Navigator.pop(context);
     } catch (e) {
-      _snack('Silme hatası: $e');
+      KampusToast.hata('Sohbet temizlenemedi', mesaj: DostcaHata.metin(e));
     }
-  }
-
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content : Text(msg),
-        behavior: SnackBarBehavior.floating,
-        shape   : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        margin  : const EdgeInsets.all(16),
-      ));
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -811,20 +941,20 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
             // Yazıyor balonu — ValueListenableBuilder, setState yok
             ValueListenableBuilder<bool>(
               valueListenable: _isTypingNotif,
-              builder: (_, isTyping, __) =>
+              builder: (_, isTyping, _) =>
                   isTyping ? _buildTypingBubble() : const SizedBox.shrink(),
             ),
             // Yanıt önizlemesi
-            if (_pendingReply != null) _buildReplyPreviewBar(),
+            if (_pendingReply != null && !_girisKapali) _buildReplyPreviewBar(),
             // Bekleyen ilan önizlemesi
-            if (_hasPendingTeklif) _buildTeklifPreviewBar(),
+            if (_hasPendingTeklif && !_girisKapali) _buildTeklifPreviewBar(),
             _buildInputBar(),
           ],
         ),
         // Aşağı kaydır butonu — ValueListenableBuilder, setState yok
         floatingActionButton: ValueListenableBuilder<bool>(
           valueListenable: _showScrollDown,
-          builder: (_, show, __) => show
+          builder: (_, show, _) => show
               ? Padding(
                   padding: const EdgeInsets.only(bottom: 90),
                   child: FloatingActionButton.small(
@@ -854,9 +984,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         onPressed: () => Navigator.pop(context),
       ),
       title: GestureDetector(
-        onTap: () => Navigator.push(context, MaterialPageRoute(
-          builder: (_) => ProfileScreen(userId: widget.hedefUserId),
-        )),
+        onTap: _profileGit,
         child: Row(
           children: [
             _buildAvatar(radius: 19),
@@ -870,7 +998,9 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                     children: [
                       Flexible(
                         child: Text(
-                          _hedefAd.isNotEmpty ? _hedefAd : 'Kullanıcı',
+                          _hedefSilinmis
+                              ? 'Silinmiş hesap'
+                              : (_hedefAd.isNotEmpty ? _hedefAd : 'Kullanıcı'),
                           style: TextStyle(
                               fontSize  : 15,
                               fontWeight: FontWeight.w700,
@@ -878,7 +1008,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (widget.hedefUserId == _kAdminUid)
+                      if (_yoneticiyleSohbet)
                         const Padding(
                           padding: EdgeInsets.only(left: 4),
                           child: Icon(Icons.verified_rounded,
@@ -889,7 +1019,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                   // Typing / online durumu — ValueListenableBuilder ile izole
                   ValueListenableBuilder<bool>(
                     valueListenable: _isTypingNotif,
-                    builder: (_, isTyping, __) => AnimatedSwitcher(
+                    builder: (_, isTyping, _) => AnimatedSwitcher(
                       duration: const Duration(milliseconds: 300),
                       child: isTyping
                           ? const Text(
@@ -900,9 +1030,15 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                                   color     : Color(0xFF15C0A4),
                                   fontWeight: FontWeight.w500),
                             )
+                          : _hedefSilinmis
+                          ? Text(
+                              'hesap kapatıldı',
+                              key  : const ValueKey('silinmis'),
+                              style: TextStyle(fontSize: 12, color: context.kcSub),
+                            )
                           : ValueListenableBuilder<bool>(
                               valueListenable: _isOnline,
-                              builder: (_, online, __) => Row(
+                              builder: (_, online, _) => Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Container(
@@ -939,25 +1075,29 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       actions: [
         PopupMenuButton<int>(
           icon      : Icon(Icons.more_vert_rounded, color: context.kcText),
+          tooltip   : 'Seçenekler',
           shape     : RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           onSelected: (v) {
-            if (v == 1) Navigator.push(context, MaterialPageRoute(
-              builder: (_) => ProfileScreen(userId: widget.hedefUserId),
-            ));
-            if (v == 2) {/* TODO: Şikayet et */}
+            if (v == 1) _profileGit();
+            if (v == 2) {
+              KullaniciSikayeti.bildir(context,
+                  hedefUid: widget.hedefUserId, sohbetId: _chatId);
+            }
             if (v == 3) _deleteChat();
             if (v == 4) _toggleBlock();
           },
-          itemBuilder: (_) => [
-            const PopupMenuItem(value: 1, child: Text('👤  Profile Git')),
-            const PopupMenuItem(value: 2, child: Text('🚫  Şikayet Et')),
-            PopupMenuItem(
-                value: 4,
-                child: Text(_isBlockedByMe ? '✅  Engeli Kaldır' : '⛔  Engelle')),
-            const PopupMenuItem(
-                value: 3,
-                child: Text('🗑️  Sohbeti Sil',
-                    style: TextStyle(color: Colors.red))),
+          itemBuilder: (ctx) => [
+            if (!_hedefSilinmis)
+              _menuSecenegi(ctx, 1, Icons.person_outline_rounded, 'Profile Git'),
+            // Silinmiş hesap da şikâyet edilebilir: kayıtlar 30 gün saklanır.
+            if (!_yoneticiyleSohbet)
+              _menuSecenegi(ctx, 2, Icons.flag_outlined, 'Şikayet Et'),
+            if (!_yoneticiyleSohbet && !_hedefSilinmis)
+              _isBlockedByMe
+                  ? _menuSecenegi(ctx, 4, Icons.lock_open_rounded, 'Engeli Kaldır')
+                  : _menuSecenegi(ctx, 4, Icons.block_rounded, 'Engelle'),
+            _menuSecenegi(ctx, 3, Icons.delete_outline_rounded, 'Sohbeti Sil',
+                renk: AppColors.error),
           ],
         ),
       ],
@@ -968,9 +1108,44 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     );
   }
 
+  PopupMenuItem<int> _menuSecenegi(
+      BuildContext ctx, int deger, IconData ikon, String etiket, {Color? renk}) {
+    final c = renk ?? ctx.kcText;
+    return PopupMenuItem<int>(
+      value: deger,
+      child: Row(
+        children: [
+          Icon(ikon, size: 20, color: c),
+          const SizedBox(width: 12),
+          Text(etiket,
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: c)),
+        ],
+      ),
+    );
+  }
+
+  void _profileGit() {
+    if (_hedefSilinmis) {
+      KampusToast.bilgi('Bu hesap kapatılmış',
+          mesaj: 'Profil artık görüntülenemiyor; eski mesajlar burada kalır.',
+          ikon: Icons.person_off_outlined);
+      return;
+    }
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => ProfileScreen(userId: widget.hedefUserId),
+    ));
+  }
+
   // ── Avatar ────────────────────────────────────────────────────────────────
 
   Widget _buildAvatar({double radius = 22}) {
+    if (_hedefSilinmis) {
+      return CircleAvatar(
+        radius         : radius,
+        backgroundColor: context.kcSurf2,
+        child: Icon(Icons.person_off_outlined, color: context.kcSub, size: radius),
+      );
+    }
     if (_hedefProfilUrl != null) {
       return CircleAvatar(
         radius         : radius,
@@ -988,81 +1163,131 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
 
   // ── Mesaj listesi ─────────────────────────────────────────────────────────
 
-  Widget _buildMessageList() {
-    return StreamBuilder<QuerySnapshot>(
-      stream: _db
-          .collection('chats')
-          .doc(_chatId)
-          .collection('messages')
-          .orderBy('timestamp', descending: false)
-          .snapshots(),
-      builder: (context, snap) {
-        if (snap.hasError) {
-          return const Center(
-              child: Text('Mesajlar yüklenemedi.',
-                  style: TextStyle(color: Color(0xFF94A3B8))));
-        }
+  static int _ts(MesajBelgesi d) => (d.data()?['timestamp'] as num?)?.toInt() ?? 0;
 
-        // İlk yükleme sırasında liste boşsa spinner göster
-        if (snap.connectionState == ConnectionState.waiting &&
-            !_initialScrollDone) {
+  Widget _buildMessageList() {
+    final m = _mesajlar;
+    if (m == null) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: m,
+      builder: (context, _) {
+        // İlk yükleme sırasında spinner göster
+        if (m.ilkYukleme) {
           return const Center(
               child: CircularProgressIndicator(
                   color: Color(0xFF15C0A4), strokeWidth: 2));
         }
 
-        final all     = snap.data?.docs ?? [];
-        final visible = all.where((doc) {
-          final d  = doc.data() as Map<String, dynamic>;
-          final df = d['deletedFor'] as List<dynamic>? ?? [];
-          return !df.contains(_currentUserId);
-        }).toList();
+        // Yeniden eskiye; "benim için silinen"ler gizli.
+        final visible = [
+          for (final doc in m.mesajlar)
+            if (!((doc.data()?['deletedFor'] as List?) ?? const [])
+                .contains(_currentUserId))
+              doc,
+        ];
 
-        // Scroll yönetimi
-        _handleScrollAfterUpdate(visible.length);
-
-        if (visible.isEmpty) {
+        if (m.hata != null && visible.isEmpty) {
           return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.chat_bubble_outline_rounded,
-                    size: 56, color: Colors.grey[300]),
-                const SizedBox(height: 16),
-                Text(
-                  'Henüz mesaj yok\nİlk mesajı sen gönder!',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      color   : Colors.grey[400],
-                      fontSize: 15,
-                      height  : 1.5),
-                ),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: KampusIpucu(
+                ton    : KampusTon.hata,
+                ikon   : Icons.cloud_off_rounded,
+                baslik : 'Mesajlar yüklenemedi',
+                mesaj  : DostcaHata.metin(m.hata!),
+                aksiyonlar: [
+                  KampusIpucuAksiyonu(
+                    etiket : 'Tekrar Dene',
+                    ikon   : Icons.refresh_rounded,
+                    vurgulu: true,
+                    onTap  : () => setState(_mesajlariBaslat),
+                  ),
+                ],
+              ),
             ),
           );
         }
 
-        // reverse:true için listeyi tersine çevir (index 0 = en yeni)
-        final reversed = visible.reversed.toList();
+        // Scroll yönetimi
+        _handleScrollAfterUpdate(visible);
+
+        // Son mesajların çoğu "benim için silindi" ise ekran boş kalmasın:
+        // birkaç sayfa kendiliğinden yüklenir (sınırlı, maliyet büyümesin).
+        if (visible.length < 15 && m.dahaVar && !m.eskilerYukleniyor &&
+            _otomatikYukleme < 3) {
+          _otomatikYukleme++;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) m.eskileriYukle();
+          });
+        }
+
+        if (visible.isEmpty) {
+          return Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.chat_bubble_outline_rounded,
+                      size: 56, color: Colors.grey[300]),
+                  const SizedBox(height: 16),
+                  Text(
+                    _hedefSilinmis
+                        ? 'Bu sohbette mesaj yok'
+                        : 'Henüz mesaj yok\nİlk mesajı sen gönder!',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        color   : Colors.grey[400],
+                        fontSize: 15,
+                        height  : 1.5),
+                  ),
+                  if (!_hedefSilinmis) ...[
+                    const SizedBox(height: 20),
+                    _guvenlikIpucu(),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+
+        // Ters listede son öğe en üstte görünür: eski mesajlar yüklenirken
+        // küçük bir gösterge, sohbetin başına gelindiyse güvenlik ipucu.
+        final ustBilgi = m.eskilerYukleniyor || !m.dahaVar;
 
         return ListView.builder(
           controller : _scrollCtrl,
           reverse    : true, // liste altta başlar, hiç scroll gerekmez
           padding    : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           cacheExtent: 500,
-          itemCount  : reversed.length,
+          itemCount  : visible.length + (ustBilgi ? 1 : 0),
           itemBuilder: (ctx, i) {
-            final doc  = reversed[i];
-            final data = doc.data() as Map<String, dynamic>;
-            final isMe = data['senderId'] == _currentUserId;
-            final ts   = data['timestamp'] as int? ?? 0;
+            if (i == visible.length) {
+              return m.eskilerYukleniyor
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Center(
+                        child: SizedBox(
+                          width: 20, height: 20,
+                          child: CircularProgressIndicator(
+                              color: Color(0xFF15C0A4), strokeWidth: 2),
+                        ),
+                      ),
+                    )
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 4, bottom: 8),
+                      child: _guvenlikIpucu(),
+                    );
+            }
 
-            // reversed listede i+1 bir önceki (daha eski) mesajdır
-            final showDateHeader = i == reversed.length - 1 ||
-                !_isSameDay(
-                    ts,
-                    (reversed[i + 1].data()
-                        as Map<String, dynamic>)['timestamp'] as int? ?? 0);
+            final doc  = visible[i];
+            final data = doc.data() ?? const <String, dynamic>{};
+            final isMe = data['senderId'] == _currentUserId;
+            final ts   = _ts(doc);
+
+            // ters listede i+1 bir önceki (daha eski) mesajdır
+            final showDateHeader = i == visible.length - 1 ||
+                !_isSameDay(ts, _ts(visible[i + 1]));
 
             if (!isMe && data['seen'] == false) {
               _queueSeen(doc.reference);
@@ -1083,6 +1308,21 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           },
         );
       },
+    );
+  }
+
+  /// Sohbetin başında bir kez görünen güvenlik hatırlatması. Kapatılınca
+  /// bir daha çıkmaz. Kampüs ekibiyle sohbette gösterilmez.
+  Widget _guvenlikIpucu() {
+    if (_yoneticiyleSohbet) return const SizedBox(height: 4);
+    return const KampusIpucu(
+      ton            : KampusTon.bilgi,
+      ikon           : Icons.shield_outlined,
+      baslik         : 'Güvenli alışveriş için',
+      mesaj          : 'Ürünü görmeden ön ödeme ya da kapora gönderme. '
+          'Buluşmaları kampüste, kalabalık yerlerde yap.',
+      hatirlaAnahtari: 'sohbet.guvenlikIpucu',
+      yogun          : true,
     );
   }
 
@@ -1118,7 +1358,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   // ── Mesaj balonu ──────────────────────────────────────────────────────────
 
   Widget _buildBubble(
-    QueryDocumentSnapshot doc,
+    MesajBelgesi doc,
     Map<String, dynamic> data,
     bool isMe,
     int ts,
@@ -1372,7 +1612,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         ),
         boxShadow: [
           BoxShadow(
-              color    : Colors.black.withOpacity(0.06),
+              color    : Colors.black.withValues(alpha: 0.06),
               blurRadius: 8,
               offset   : const Offset(0, 2)),
         ],
@@ -1403,7 +1643,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           width      : 220,
           height     : 280,
           fit        : BoxFit.cover,
-          placeholder: (_, __) => Container(
+          placeholder: (_, _) => Container(
             width : 220,
             height: 280,
             color : const Color(0xFFE2E8F0),
@@ -1412,7 +1652,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                   color: Color(0xFF15C0A4), strokeWidth: 2),
             ),
           ),
-          errorWidget: (_, __, ___) => Container(
+          errorWidget: (_, _, _) => Container(
             width : 220,
             height: 280,
             color : const Color(0xFFE2E8F0),
@@ -1453,7 +1693,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           borderRadius: borderRadius,
           boxShadow: [
             BoxShadow(
-              color    : Colors.black.withOpacity(0.09),
+              color    : Colors.black.withValues(alpha: 0.09),
               blurRadius: 12,
               offset   : const Offset(0, 3),
             ),
@@ -1479,7 +1719,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                     Container(
                       width : 32, height: 32,
                       decoration: BoxDecoration(
-                        color : Colors.white.withOpacity(0.22),
+                        color : Colors.white.withValues(alpha: 0.22),
                         shape : BoxShape.circle,
                       ),
                       child: const Icon(Icons.campaign_rounded, color: Colors.white, size: 18),
@@ -1516,7 +1756,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                   height     : 128,
                   width      : double.infinity,
                   fit        : BoxFit.cover,
-                  placeholder: (_, __) => Container(
+                  placeholder: (_, _) => Container(
                     height: 128,
                     color : context.isDark ? const Color(0xFF1A1200) : const Color(0xFFFFF7ED),
                     child : const Center(
@@ -1524,7 +1764,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                           color: Color(0xFFF59E0B), strokeWidth: 2),
                     ),
                   ),
-                  errorWidget: (_, __, ___) => Container(
+                  errorWidget: (_, _, _) => Container(
                     height: 72,
                     color : context.isDark ? const Color(0xFF1A1200) : const Color(0xFFFFF7ED),
                     child : const Center(
@@ -1698,7 +1938,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           ),
           boxShadow: [
             BoxShadow(
-                color    : Colors.black.withOpacity(0.08),
+                color    : Colors.black.withValues(alpha: 0.08),
                 blurRadius: 10,
                 offset   : const Offset(0, 3)),
           ],
@@ -1720,7 +1960,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                   height     : 140,
                   width      : double.infinity,
                   fit        : BoxFit.cover,
-                  placeholder: (_, __) => Container(
+                  placeholder: (_, _) => Container(
                     height: 140,
                     color : isMe
                         ? const Color(0xFF0F766E)
@@ -1729,7 +1969,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                         child: CircularProgressIndicator(
                             color: Color(0xFF15C0A4), strokeWidth: 2)),
                   ),
-                  errorWidget: (_, __, ___) => Container(
+                  errorWidget: (_, _, _) => Container(
                     height: 100,
                     color : isMe
                         ? const Color(0xFF0F766E)
@@ -1761,18 +2001,27 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: isMe
-                            ? Colors.white.withOpacity(0.15)
+                            ? Colors.white.withValues(alpha: 0.15)
                             : const Color(0xFFE0FDF4),
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: Text('📦 Teklif',
-                          style: TextStyle(
-                              fontSize     : 10,
-                              fontWeight   : FontWeight.w700,
-                              color        : isMe
-                                  ? Colors.white
-                                  : const Color(0xFF15C0A4),
-                              letterSpacing: 0.3)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(teklif.rozetIkonu,
+                              size : 11,
+                              color: isMe ? Colors.white : const Color(0xFF15C0A4)),
+                          const SizedBox(width: 4),
+                          Text(teklif.rozet,
+                              style: TextStyle(
+                                  fontSize     : 10,
+                                  fontWeight   : FontWeight.w700,
+                                  color        : isMe
+                                      ? Colors.white
+                                      : const Color(0xFF15C0A4),
+                                  letterSpacing: 0.3)),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -1785,12 +2034,10 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                           color     : isMe ? Colors.white : const Color(0xFF1E1B4B),
                           height    : 1.3),
                     ),
-                    if (teklif.fiyat != null && teklif.fiyat!.isNotEmpty) ...[
+                    if (teklifFiyatYazisi(teklif.fiyat) != null) ...[
                       const SizedBox(height: 4),
                       Text(
-                        teklif.fiyat!.startsWith('₺')
-                            ? teklif.fiyat!
-                            : '${teklif.fiyat} ₺',
+                        teklifFiyatYazisi(teklif.fiyat)!,
                         style: TextStyle(
                             fontSize  : 15,
                             fontWeight: FontWeight.w800,
@@ -1809,7 +2056,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                           style: TextStyle(
                               fontSize: 13,
                               color   : isMe
-                                  ? Colors.white.withOpacity(0.9)
+                                  ? Colors.white.withValues(alpha: 0.9)
                                   : const Color(0xFF475569),
                               height  : 1.4)),
                     ],
@@ -1860,7 +2107,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
             ),
             boxShadow: [
               BoxShadow(
-                  color    : Colors.black.withOpacity(0.05),
+                  color    : Colors.black.withValues(alpha: 0.05),
                   blurRadius: 6,
                   offset   : const Offset(0, 2)),
             ],
@@ -1887,7 +2134,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         border      : Border.all(color: const Color(0xFF15C0A4), width: 1.5),
         boxShadow: [
           BoxShadow(
-            color    : const Color(0xFF15C0A4).withOpacity(0.08),
+            color    : const Color(0xFF15C0A4).withValues(alpha: 0.08),
             blurRadius: 8,
             offset   : const Offset(0, -2),
           ),
@@ -1904,7 +2151,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                     width    : 46,
                     height   : 46,
                     fit      : BoxFit.cover,
-                    errorWidget: (_, __, ___) => _placeholderBox(),
+                    errorWidget: (_, _, _) => _placeholderBox(),
                   )
                 : _placeholderBox(),
           ),
@@ -1915,13 +2162,20 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  '📦 İlan gönderiliyor',
-                  style: TextStyle(
-                    fontSize  : 10,
-                    fontWeight: FontWeight.w600,
-                    color     : Color(0xFF15C0A4),
-                  ),
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.link_rounded, size: 12, color: Color(0xFF15C0A4)),
+                    SizedBox(width: 4),
+                    Text(
+                      'Mesajına eklenecek ilan',
+                      style: TextStyle(
+                        fontSize  : 10,
+                        fontWeight: FontWeight.w600,
+                        color     : Color(0xFF15C0A4),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -1934,9 +2188,9 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                     color     : context.kcText,
                   ),
                 ),
-                if (fiyat != null && fiyat.trim().isNotEmpty && fiyat != '-')
+                if (teklifFiyatYazisi(fiyat) != null)
                   Text(
-                    fiyat.startsWith('₺') ? fiyat : '${fiyat.trim()} ₺',
+                    teklifFiyatYazisi(fiyat)!,
                     style: const TextStyle(
                       fontSize  : 11,
                       fontWeight: FontWeight.w700,
@@ -1987,13 +2241,12 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   // ── Input bar ─────────────────────────────────────────────────────────────
 
   Widget _buildInputBar() {
-    final isBlocked = _isBlockedByMe || _isBlockedByTarget;
     return Container(
       decoration: BoxDecoration(
         color    : context.kcSurf,
         boxShadow: [
           BoxShadow(
-              color    : Colors.black.withOpacity(0.06),
+              color    : Colors.black.withValues(alpha: 0.06),
               blurRadius: 12,
               offset   : const Offset(0, -3)),
         ],
@@ -2002,30 +2255,76 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         top  : false,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child  : isBlocked ? _buildBlockedBar() : _buildActiveBar(),
+          child  : _hedefSilinmis
+              ? _buildKapaliBar(
+                  ikon : Icons.person_off_outlined,
+                  metin: 'Bu hesap kapatılmış; yeni mesaj gönderilemez.',
+                )
+              : _girisKapali
+                  ? _buildBlockedBar()
+                  : _buildActiveBar(),
         ),
       ),
     );
   }
 
-  Widget _buildBlockedBar() {
+  Widget _buildBlockedBar() => _isBlockedByMe
+      ? _buildKapaliBar(
+          ikon   : Icons.block_rounded,
+          metin  : 'Bu kullanıcıyı engelledin.',
+          aksiyon: TextButton(
+            onPressed: _toggleBlock,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF15C0A4),
+              minimumSize    : const Size(44, 44),
+              padding        : const EdgeInsets.symmetric(horizontal: 12),
+            ),
+            child: const Text('Engeli Kaldır',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          ),
+        )
+      : _buildKapaliBar(
+          ikon : Icons.do_not_disturb_on_outlined,
+          metin: 'Bu kullanıcıya şu an mesaj gönderemezsin.',
+        );
+
+  Widget _kapaliMetni(String metin) => Text(
+        metin,
+        style: const TextStyle(
+            color     : Color(0xFF64748B),
+            fontWeight: FontWeight.w600,
+            fontSize  : 13),
+      );
+
+  /// Mesaj yazılamayan durumlar (engel, kapatılmış hesap) için sakin bir şerit.
+  Widget _buildKapaliBar({
+    required IconData ikon,
+    required String metin,
+    Widget? aksiyon,
+  }) {
     return Container(
       width     : double.infinity,
-      padding   : const EdgeInsets.all(16),
+      padding   : aksiyon == null
+          ? const EdgeInsets.symmetric(horizontal: 16, vertical: 14)
+          : const EdgeInsets.fromLTRB(16, 4, 4, 4),
       decoration: BoxDecoration(
         color       : context.kcSurf2,
         borderRadius: BorderRadius.circular(20),
         border      : Border.all(color: context.kcBord),
       ),
-      child: Text(
-        _isBlockedByMe
-            ? '⛔  Bu kullanıcıyı engellediniz.'
-            : '🚫  Bu kullanıcı sizi engelledi.',
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-            color     : Color(0xFF64748B),
-            fontWeight: FontWeight.w600,
-            fontSize  : 13),
+      child: Row(
+        mainAxisAlignment:
+            aksiyon == null ? MainAxisAlignment.center : MainAxisAlignment.start,
+        children: [
+          Icon(ikon, size: 18, color: const Color(0xFF64748B)),
+          const SizedBox(width: 8),
+          if (aksiyon == null)
+            Flexible(child: _kapaliMetni(metin))
+          else ...[
+            Expanded(child: _kapaliMetni(metin)),
+            aksiyon,
+          ],
+        ],
       ),
     );
   }
@@ -2087,7 +2386,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         // Mesaj listesi, AppBar veya diğer hiçbir widget etkilenmez.
         ValueListenableBuilder<bool>(
           valueListenable: _hasText,
-          builder: (_, hasText, __) => GestureDetector(
+          builder: (_, hasText, _) => GestureDetector(
             onTap: hasText ? _sendMessage : null,
             child: AnimatedContainer(
               duration  : const Duration(milliseconds: 150),
@@ -2106,7 +2405,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                 boxShadow: hasText
                     ? [
                         BoxShadow(
-                            color    : const Color(0xFF15C0A4).withOpacity(0.4),
+                            color    : const Color(0xFF15C0A4).withValues(alpha: 0.4),
                             blurRadius: 10,
                             offset   : const Offset(0, 4))
                       ]
@@ -2177,7 +2476,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   // ── Mesaj seçenekleri (uzun basış) ────────────────────────────────────────
 
   void _showMessageOptions(
-    QueryDocumentSnapshot doc,
+    MesajBelgesi doc,
     Map<String, dynamic> data,
     bool isMe,
     String senderName,
@@ -2272,7 +2571,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                 onTap: () {
                   Clipboard.setData(ClipboardData(text: message));
                   Navigator.pop(context);
-                  _snack('Kopyalandı.');
+                  KampusToast.basari('Kopyalandı', ikon: Icons.copy_rounded);
                 },
               ),
 
@@ -2476,7 +2775,7 @@ class _TypingDotsState extends State<_TypingDots>
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _ctrl,
-      builder  : (_, __) => Row(
+      builder  : (_, _) => Row(
         mainAxisSize: MainAxisSize.min,
         children    : List.generate(
           3,

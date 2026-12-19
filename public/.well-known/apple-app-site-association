@@ -1,0 +1,11 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "QCCY4TB743.com.extrour.erzurumkampus",
+        "paths": ["/post", "/post/*", "/post?*", "/note", "/note/*", "/note?*"]
+      }
+    ]
+  }
+}

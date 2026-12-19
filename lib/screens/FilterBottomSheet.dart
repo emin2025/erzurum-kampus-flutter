@@ -1,5 +1,4 @@
 import 'package:erzurum_kampus/screens/FilterOptions.dart';
-import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:flutter/material.dart';
 
 // ════════════════════════════════════════════════════════════════════════════

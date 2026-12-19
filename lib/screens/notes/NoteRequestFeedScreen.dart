@@ -1,15 +1,14 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-import 'Note.dart';
-import 'NoteDetailScreen.dart';
+import 'package:erzurum_kampus/notlar/ekranlar/not_detay_ekrani.dart';
+import 'package:erzurum_kampus/notlar/ekranlar/not_paylas_ekrani.dart';
+
 import 'NoteRequestCard.dart';
 import 'NoteRequestModel.dart';
 import 'NoteRequestScreen.dart';
 import 'NoteRequestService.dart';
-import 'NoteUploadScreen.dart';
 
 class NoteRequestFeedScreen extends StatefulWidget {
   const NoteRequestFeedScreen({super.key});
@@ -127,9 +126,8 @@ class _NoteRequestFeedScreenState extends State<NoteRequestFeedScreen>
                         onKarsilaTap: () => Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) => NoteUploadScreen(
+                            builder: (_) => NotPaylasEkrani(
                               talepId: talep.id,
-                              talepRequesterId: talep.userId,
                               talepDersAdi: talep.dersAdi,
                             ),
                           ),
@@ -152,45 +150,10 @@ class _NoteRequestFeedScreenState extends State<NoteRequestFeedScreen>
     );
   }
 
-  Future<void> _notaGit(String noteId) async {
-    try {
-      final doc = await FirebaseFirestore.instance
-          .collection('notes')
-          .doc(noteId)
-          .get();
-      if (!doc.exists) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Not bulunamadı veya silinmiş.'),
-              backgroundColor: AppColors.error,
-            ),
-          );
-        }
-        return;
-      }
-      if (!mounted) return;
-      final note = Note.fromMap(doc.data()!, doc.id);
-      Navigator.push(
+  void _notaGit(String noteId) => Navigator.push(
         context,
-        MaterialPageRoute(
-          builder: (_) => NoteDetailScreen(
-            note: note,
-            currentUserId: FirebaseAuth.instance.currentUser?.uid,
-          ),
-        ),
+        MaterialPageRoute(builder: (_) => NotDetayEkrani(notId: noteId)),
       );
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Not yüklenemedi. Lütfen tekrar deneyin.'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-      }
-    }
-  }
 
   Future<void> _talepSil(NoteRequest talep) async {
     final onay = await showDialog<bool>(

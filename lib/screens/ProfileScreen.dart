@@ -8,14 +8,14 @@ import 'package:url_launcher/url_launcher.dart';
 // Kendi yollarını kontrol et
 import '../theme/app_colors.dart';
 import '../widgets/ad_banner_widget.dart';
+import '../widgets/kullanici_sikayeti.dart';
 import 'PostCard.dart';
 import 'Post.dart';
 import 'ProfilDuzenle.dart';
-import 'notes/Note.dart';
-import 'notes/NoteCard.dart';
-import 'notes/NoteDetailScreen.dart';
-import 'notes/NoteOptionsBottomSheet.dart';
-import 'notes/NoteService.dart';
+import '../notlar/bilesenler/not_karti.dart';
+import '../notlar/ders_notu.dart';
+import '../notlar/ekranlar/not_detay_ekrani.dart';
+import '../notlar/not_servisi.dart';
 // import 'IlanVerScreen.dart'; // ← İlan verme ekranını buraya import et
 import 'ChatScreen.dart';
 
@@ -84,62 +84,8 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   // ── Kullanıcı şikayet ────────────────────────────────────────────────────
-  Future<void> _reportUser() async {
-    final myUid = FirebaseAuth.instance.currentUser?.uid;
-    if (myUid == null) return;
-
-    final reportData = await showDialog<_ProfileReportData>(
-      context: context,
-      builder: (_) => const _ProfileReportDialog(),
-    );
-    if (reportData == null || !mounted) return;
-
-    try {
-      final existing = await _db.collection('UserReports')
-          .where('reportedUserId', isEqualTo: widget.userId)
-          .where('reporterUserId', isEqualTo: myUid)
-          .limit(1).get();
-
-      if (existing.docs.isNotEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Bu kullanıcıyı zaten şikayet ettiniz.'),
-            behavior: SnackBarBehavior.floating,
-          ));
-        }
-        return;
-      }
-
-      await _db.collection('UserReports').add({
-        'reportedUserId': widget.userId,
-        'reporterUserId': myUid,
-        'reason':         reportData.fullReason,
-        'mainCategory':   reportData.mainCategory,
-        'subCategory':    reportData.subCategory,
-        'detail':         reportData.detail,
-        'targetType':     'user',
-        'timestamp':      FieldValue.serverTimestamp(),
-        'status':         'Bekliyor',
-      });
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: const Text('Şikayetiniz iletildi. Teşekkürler.'),
-          backgroundColor: AppColors.accent,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          margin: const EdgeInsets.all(16),
-        ));
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Şikayet iletilemedi: $e'),
-              behavior: SnackBarBehavior.floating),
-        );
-      }
-    }
-  }
+  Future<void> _reportUser() =>
+      KullaniciSikayeti.bildir(context, hedefUid: widget.userId);
 
   // ── Kullanıcı engelle ────────────────────────────────────────────────────
   Future<void> _blockUser() async {
@@ -718,7 +664,9 @@ class _ProfileScreenState extends State<ProfileScreen>
                 Post.fromMap(doc.data() as Map<String, dynamic>, doc.id))
             .whereType<Post>()
             .toList()
+          // Yayındaki ilanlar önce, satılan / teslim edilenler sonra.
           ..sort((a, b) {
+            if (a.tamamlandi != b.tamamlandi) return a.tamamlandi ? 1 : -1;
             final tA = a.timestamp;
             final tB = b.timestamp;
             if (tA == null && tB == null) return 0;
@@ -783,9 +731,14 @@ class _ProfileScreenState extends State<ProfileScreen>
   //  NOTLAR SLİVERİ
   // ─────────────────────────────────────────────────────────────────────────
 
+  /// Notlar sekmesinin akışı bir kez kurulur; sekmeler arası geçişte
+  /// yeniden abone olunmaz.
+  Stream<List<DersNotu>>? _notlarAkisi;
+
   Widget _buildNotlarSliver(bool isOwnProfile) {
-    return StreamBuilder<List<Note>>(
-      stream: NoteService.instance.kullanicininNotlari(widget.userId),
+    return StreamBuilder<List<DersNotu>>(
+      stream: _notlarAkisi ??= NotServisi.instance
+          .kullanicininNotlari(widget.userId, kaldirilanlarDahil: isOwnProfile),
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const SliverToBoxAdapter(
@@ -849,21 +802,14 @@ class _ProfileScreenState extends State<ProfileScreen>
                     ],
                   ),
                 ),
-              ...notlar.map((note) => NoteCard(
-                    note: note,
+              ...notlar.map((not) => NotKarti(
+                    not: not,
+                    benimUid: _currentUserId,
                     onTap: () => Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => NoteDetailScreen(
-                          note: note,
-                          currentUserId: _currentUserId,
-                        ),
+                        builder: (_) => NotDetayEkrani(notId: not.id, ilk: not),
                       ),
-                    ),
-                    onOptions: () => NoteOptionsBottomSheet.show(
-                      context: context,
-                      note: note,
-                      currentUserId: _currentUserId,
                     ),
                   )),
             ],
@@ -1000,293 +946,5 @@ class _ProfileScreenState extends State<ProfileScreen>
         );
       },
     );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-//  Kullanıcı Şikayet Verisi
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _ProfileReportData {
-  const _ProfileReportData(this.mainCategory, this.subCategory, this.detail);
-  final String mainCategory;
-  final String subCategory;
-  final String detail;
-  String get fullReason => detail.isNotEmpty
-      ? '$mainCategory › $subCategory: $detail'
-      : '$mainCategory › $subCategory';
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-//  Kullanıcı Şikayet Dialog'u (çok adımlı)
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _ProfileReportDialog extends StatefulWidget {
-  const _ProfileReportDialog();
-
-  @override
-  State<_ProfileReportDialog> createState() => _ProfileReportDialogState();
-}
-
-class _ProfileReportDialogState extends State<_ProfileReportDialog> {
-  int     _step    = 0;
-  String? _mainCat;
-  String? _subCat;
-  final   _detailCtrl = TextEditingController();
-
-  static const _categories = [
-    (
-      label: 'Taciz / Zorbalık',
-      icon : Icons.sentiment_very_dissatisfied_outlined,
-      subs : ['Bana hakaret etti', 'Tehdit aldım', 'Israrla mesaj atıyor'],
-    ),
-    (
-      label: 'Dolandırıcılık',
-      icon : Icons.gpp_bad_outlined,
-      subs : ['Ürün teslim etmedi', 'Sahte ürün sattı', 'Para alıp kayboldu'],
-    ),
-    (
-      label: 'Sahte Hesap',
-      icon : Icons.person_off_outlined,
-      subs : ['Başkasını taklit ediyor', 'Sahte kimlik kullanıyor', 'Bot hesap'],
-    ),
-    (
-      label: 'Spam / Reklam',
-      icon : Icons.mark_email_unread_outlined,
-      subs : ['Sürekli reklam mesajı', 'İzinsiz ticari teklif', 'Konu dışı ilan'],
-    ),
-    (
-      label: 'Diğer',
-      icon : Icons.more_horiz_rounded,
-      subs : ['Yukarıdakilerden farklı bir sebep'],
-    ),
-  ];
-
-  List<String> get _currentSubs {
-    for (final c in _categories) {
-      if (c.label == _mainCat) return c.subs;
-    }
-    return _categories.last.subs;
-  }
-
-  @override
-  void dispose() { _detailCtrl.dispose(); super.dispose(); }
-
-  void _selectMain(String label) =>
-      setState(() { _mainCat = label; _subCat = null; _step = 1; });
-
-  void _selectSub(String label) =>
-      setState(() { _subCat = label; _step = 2; });
-
-  void _submit() => Navigator.pop(
-    context,
-    _ProfileReportData(_mainCat!, _subCat!, _detailCtrl.text.trim()),
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 36),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildHeader(),
-            const SizedBox(height: 8),
-            _buildStepDots(),
-            const SizedBox(height: 16),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              transitionBuilder: (child, anim) =>
-                  FadeTransition(opacity: anim, child: child),
-              child: _buildStepContent(),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeader() {
-    const titles = ['Şikayet Sebebi', 'Detay Seçin', 'Açıklama Ekle'];
-    final subs   = ['Bu kullanıcı hakkında ne sorun var?', _mainCat ?? '', _subCat ?? ''];
-    return Row(children: [
-      Container(
-        width: 44, height: 44,
-        decoration: BoxDecoration(
-            color: const Color(0xFFFEE2E2),
-            borderRadius: BorderRadius.circular(12)),
-        child: const Icon(Icons.flag_rounded, color: Color(0xFFEF4444), size: 22),
-      ),
-      const SizedBox(width: 12),
-      Expanded(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(titles[_step],
-              style: const TextStyle(
-                  fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF1E1B4B))),
-          if (subs[_step].isNotEmpty)
-            Text(subs[_step],
-                style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-        ]),
-      ),
-      if (_step > 0)
-        IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 15),
-          onPressed: () => setState(() => _step--),
-          color: const Color(0xFF64748B),
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-        ),
-    ]);
-  }
-
-  Widget _buildStepDots() {
-    return Row(children: List.generate(3, (i) {
-      return AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        margin: const EdgeInsets.only(right: 6),
-        width: _step == i ? 22 : 7,
-        height: 6,
-        decoration: BoxDecoration(
-          color: i <= _step ? const Color(0xFFEF4444) : const Color(0xFFE2E8F0),
-          borderRadius: BorderRadius.circular(3),
-        ),
-      );
-    }));
-  }
-
-  Widget _buildStepContent() {
-    switch (_step) {
-      case 0:
-        return Column(
-          key: const ValueKey('step0'),
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ..._categories.map((cat) => GestureDetector(
-              onTap: () => _selectMain(cat.label),
-              child: Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                decoration: BoxDecoration(
-                  color: context.kcSurf2,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: context.kcBord),
-                ),
-                child: Row(children: [
-                  Icon(cat.icon, size: 18, color: context.kcSub),
-                  const SizedBox(width: 12),
-                  Expanded(child: Text(cat.label,
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
-                          color: context.kcText))),
-                  Icon(Icons.chevron_right_rounded, size: 17, color: context.kcMuted),
-                ]),
-              ),
-            )),
-            const SizedBox(height: 4),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: () => Navigator.pop(context, null),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(44),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  side: const BorderSide(color: Color(0xFFE2E8F0)),
-                ),
-                child: const Text('İptal',
-                    style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w700)),
-              ),
-            ),
-          ],
-        );
-
-      case 1:
-        return Column(
-          key: const ValueKey('step1'),
-          mainAxisSize: MainAxisSize.min,
-          children: _currentSubs.map((sub) {
-            final sel = _subCat == sub;
-            return GestureDetector(
-              onTap: () => _selectSub(sub),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                decoration: BoxDecoration(
-                  color: sel
-                      ? AppColors.accent.withOpacity(0.08)
-                      : context.kcSurf2,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                      color: sel ? AppColors.accent : context.kcBord,
-                      width: sel ? 2 : 1),
-                ),
-                child: Row(children: [
-                  Expanded(child: Text(sub,
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
-                          color: sel ? AppColors.accent : context.kcText))),
-                  if (sel)
-                    const Icon(Icons.check_circle_rounded, size: 18, color: AppColors.accent),
-                ]),
-              ),
-            );
-          }).toList(),
-        );
-
-      default:
-        return Column(
-          key: const ValueKey('step2'),
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _detailCtrl,
-              maxLines: 4,
-              maxLength: 300,
-              decoration: InputDecoration(
-                hintText: 'Durumu daha ayrıntılı anlatabilirsiniz... (isteğe bağlı)',
-                hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-                filled: true,
-                fillColor: context.kcSurf2,
-                contentPadding: const EdgeInsets.all(14),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: context.kcBord)),
-                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: context.kcBord)),
-                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Color(0xFFEF4444), width: 2)),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(children: [
-              Expanded(child: OutlinedButton(
-                onPressed: () => Navigator.pop(context, null),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  side: const BorderSide(color: Color(0xFFE2E8F0)),
-                ),
-                child: const Text('İptal',
-                    style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w700)),
-              )),
-              const SizedBox(width: 12),
-              Expanded(child: ElevatedButton(
-                onPressed: _submit,
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                  backgroundColor: const Color(0xFFEF4444),
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-                child: const Text('Şikâyet Et',
-                    style: TextStyle(fontWeight: FontWeight.w800)),
-              )),
-            ]),
-          ],
-        );
-    }
   }
 }

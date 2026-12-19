@@ -1,0 +1,8 @@
+rules_version = '2';
+// Yalnızca emülatörü başlatmak için. Test (test.mjs) projenin kökündeki
+// gerçek firestore.rules dosyasını kendisi yükler.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{belge=**} { allow read, write: if false; }
+  }
+}

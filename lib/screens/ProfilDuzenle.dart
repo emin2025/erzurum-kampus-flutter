@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -5,6 +6,10 @@ import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
+import 'package:erzurum_kampus/core/turkce.dart';
+import 'package:erzurum_kampus/services/hesap_silme_service.dart';
+import 'package:erzurum_kampus/services/kullanici_profil_senkron.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
@@ -40,6 +45,7 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isDeleting = false;
+  HesapSilmeAdimi _silmeAdimi = HesapSilmeAdimi.toplaniyor;
   
   String? _mevcutProfilUrl;
   File? _secilenResim;
@@ -105,7 +111,13 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
           _secilenResim = File(pickedFile.path);
         });
       }
-    } catch (e) {
+    } catch (_) {
+      KampusToast.uyari(
+        'Fotoğraf açılamadı',
+        mesaj: source == ImageSource.camera
+            ? 'Kamera iznini ayarlardan açıp tekrar dener misin?'
+            : 'Galeri iznini ayarlardan açıp tekrar dener misin?',
+      );
     }
   }
 
@@ -164,32 +176,34 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
       }
 
       // 2. Firestore'u güncelle
+      // tamAd ve adAnahtar ad/soyad'dan türetilir: kayıp eşya eşleştirmesi
+      // yeni isimle çalışsın (eskiden tamAd eski isimde kalıyordu).
+      final ad    = Turkce.sadelestir(_adController.text);
+      final soyad = Turkce.sadelestir(_soyadController.text);
       await _db.collection('users').doc(_currentUser!.uid).update({
-        'ad': _adController.text.trim(),
-        'soyad': _soyadController.text.trim(),
+        'ad': ad,
+        'soyad': soyad,
+        ...KullaniciProfilSenkron.isimAlanlari(ad, soyad),
         'telefon': _telefonController.text.trim(),
         'bolum': _bolumController.text.trim(),
         'bio': _bioController.text.trim(),
-        if (yeniResimUrl != null) 'profilResmiUrl': yeniResimUrl,
+        'profilResmiUrl': ?yeniResimUrl,
         'sonGuncelleme': FieldValue.serverTimestamp(),
       });
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Profiliniz başarıyla güncellendi! 🎉', style: TextStyle(fontWeight: FontWeight.bold)),
-            backgroundColor: AppColors.success,
-            behavior: SnackBarBehavior.floating,
-          ),
+        KampusToast.basari(
+          'Profilin güncellendi',
+          mesaj: 'Yeni bilgilerin ilanlarında ve mesajlarında görünecek.',
         );
         Navigator.pop(context); // Düzenleme sayfasından çık
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Hata oluştu: $e'), backgroundColor: Colors.redAccent),
-        );
-      }
+      debugPrint('Profil kaydedilemedi: $e');
+      KampusToast.hata(
+        'Profil kaydedilemedi',
+        mesaj: 'Bağlantını kontrol edip tekrar dener misin? Yazdıkların yerinde duruyor.',
+      );
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
@@ -216,13 +230,6 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
     );
   }
 
-  Future<void> _deleteCollection(CollectionReference coll) async {
-    final snap = await coll.get();
-    for (final doc in snap.docs) {
-      await doc.reference.delete();
-    }
-  }
-
   Future<void> _hesabiSil() async {
     final user = _auth.currentUser;
     if (user == null) return;
@@ -246,13 +253,32 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
           const Text('Hesabı Sil',
               style: TextStyle(fontWeight: FontWeight.w800)),
         ]),
-        content: const Text(
-          'Bu işlem geri alınamaz!\n\n'
-          '• Profiliniz kalıcı olarak silinecek\n'
-          '• Tüm ilanlarınız kaldırılacak\n'
-          '• Favorileriniz ve mesajlarınız silinecek\n\n'
-          'Hesabınızı kalıcı olarak silmek istiyor musunuz?',
-          style: TextStyle(height: 1.6),
+        scrollable: true,
+        content: const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _SilmeMaddesi(
+              ikon: Icons.visibility_off_outlined,
+              metin: 'Profilin, ilanların ve notların hemen kaldırılır.',
+            ),
+            _SilmeMaddesi(
+              ikon: Icons.shield_outlined,
+              metin: 'Olası bir şikâyet (dolandırıcılık, taciz) incelenebilsin '
+                  'diye bilgilerin 30 gün kapalı bir arşivde tutulur. Arşiv '
+                  'herkese kapalıdır; süre dolunca fotoğraf ve videolarınla '
+                  'birlikte kalıcı olarak silinir.',
+            ),
+            _SilmeMaddesi(
+              ikon: Icons.forum_outlined,
+              metin: 'Gönderdiğin mesajlar karşı tarafın sohbet geçmişinde kalır.',
+            ),
+            SizedBox(height: 4),
+            Text(
+              'Bu işlem geri alınamaz. Hesabını silmek istediğine emin misin?',
+              style: TextStyle(fontWeight: FontWeight.w700, height: 1.5),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -284,8 +310,9 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
         );
       } else if (providers.contains('google.com')) {
         await GoogleSignIn.instance.initialize();
+        // Vazgeçilirse authenticate() hata fırlatır; aşağıda sessizce yakalanır.
         final googleUser = await GoogleSignIn.instance.authenticate();
-        if (googleUser == null || !mounted) return;
+        if (!mounted) return;
         credential = GoogleAuthProvider.credential(
             idToken: googleUser.authentication.idToken);
       } else if (providers.contains('apple.com')) {
@@ -305,22 +332,18 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
       }
     } on SignInWithAppleAuthorizationException catch (e) {
       if (e.code == AuthorizationErrorCode.canceled) return;
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Kimlik doğrulaması başarısız: ${e.message}'),
-          backgroundColor: Colors.red,
-        ));
-      }
+      KampusToast.hata(
+        'Kimliğin doğrulanamadı',
+        mesaj: 'Apple ile doğrulama tamamlanamadı. Tekrar dener misin?',
+      );
       return;
     } catch (e) {
       final msg = e.toString();
       if (msg.contains('canceled') || msg.contains('cancel')) return;
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Kimlik doğrulaması başarısız: $e'),
-          backgroundColor: Colors.red,
-        ));
-      }
+      KampusToast.hata(
+        'Kimliğin doğrulanamadı',
+        mesaj: 'Bir aksilik oldu. Bağlantını kontrol edip tekrar dener misin?',
+      );
       return;
     }
 
@@ -329,34 +352,35 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
         await user.reauthenticateWithCredential(credential);
       } on FirebaseAuthException catch (e) {
         if (!mounted) return;
-        final msg = (e.code == 'wrong-password' ||
-                e.code == 'invalid-credential')
-            ? 'Şifre hatalı. Lütfen tekrar deneyin.'
-            : 'Kimlik doğrulaması başarısız: ${e.message}';
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(msg), backgroundColor: Colors.red));
+        final sifreHatali =
+            e.code == 'wrong-password' || e.code == 'invalid-credential';
+        KampusToast.hata(
+          sifreHatali ? 'Şifre hatalı' : 'Kimliğin doğrulanamadı',
+          mesaj: sifreHatali
+              ? 'Şifreni kontrol edip tekrar dener misin?'
+              : 'Güvenliğin için kimliğini tekrar doğrulaman gerekiyor. Birazdan yeniden dener misin?',
+        );
         return;
       }
     }
 
     if (!mounted) return;
-    setState(() => _isDeleting = true);
+    setState(() {
+      _isDeleting = true;
+      _silmeAdimi = HesapSilmeAdimi.toplaniyor;
+    });
 
     try {
-      final uid = user.uid;
-      await _deleteCollection(
-          _db.collection('users').doc(uid).collection('blockedUsers'));
-      await _deleteCollection(
-          _db.collection('users').doc(uid).collection('favorites'));
-      final postsSnap = await _db
-          .collection('Posts')
-          .where('userId', isEqualTo: uid)
-          .get();
-      for (final doc in postsSnap.docs) {
-        await doc.reference.delete();
+      await HesapSilmeService.instance.sil(
+        user,
+        adim: (adim) {
+          if (mounted) setState(() => _silmeAdimi = adim);
+        },
+      );
+      // Google oturumu da kapansın; bir sonraki girişte hesap seçici açılsın.
+      if (providers.contains('google.com')) {
+        unawaited(GoogleSignIn.instance.signOut().catchError((Object _) {}));
       }
-      await _db.collection('users').doc(uid).delete();
-      await user.delete();
 
       if (!mounted) return;
       Navigator.pushAndRemoveUntil(
@@ -364,14 +388,15 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
         MaterialPageRoute(builder: (_) => const LoginScreen()),
         (route) => false,
       );
-    } catch (e) {
+      KampusToast.basari(
+        'Hesabın silindi',
+        mesaj: 'Kendine iyi bak 💙 Kapımız sana her zaman açık.',
+        ikon: Icons.waving_hand_rounded,
+      );
+    } on HesapSilmeHatasi catch (h) {
       if (!mounted) return;
       setState(() => _isDeleting = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Hesap silinemedi: $e'),
-        backgroundColor: Colors.red,
-        behavior: SnackBarBehavior.floating,
-      ));
+      KampusToast.hata(h.baslik, mesaj: h.mesaj);
     }
   }
 
@@ -415,9 +440,9 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
                                 child: Container(
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
-                                    border: Border.all(color: AppColors.accent.withOpacity(0.2), width: 4),
+                                    border: Border.all(color: AppColors.accent.withValues(alpha: 0.2), width: 4),
                                     boxShadow: [
-                                      BoxShadow(color: AppColors.accent.withOpacity(0.15), blurRadius: 24, offset: const Offset(0, 8)),
+                                      BoxShadow(color: AppColors.accent.withValues(alpha: 0.15), blurRadius: 24, offset: const Offset(0, 8)),
                                     ],
                                   ),
                                  child: CircleAvatar(
@@ -499,7 +524,7 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
                               backgroundColor: AppColors.accent,
                               foregroundColor: Colors.white,
                               elevation: 8,
-                              shadowColor: AppColors.accent.withOpacity(0.4),
+                              shadowColor: AppColors.accent.withValues(alpha: 0.4),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                             ),
                             child: _isSaving
@@ -541,7 +566,7 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
                               ),
                             ),
                             subtitle: const Text(
-                              'Hesabınız ve tüm verileriniz kalıcı olarak silinir.',
+                              'Profilin hemen kaldırılır, bilgilerin 30 gün sonra kalıcı olarak silinir.',
                               style: TextStyle(
                                   fontSize: 11,
                                   color: AppColors.textMuted),
@@ -560,22 +585,34 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
               ),
             ),
           if (_isDeleting)
-            Container(
-              color: Colors.black54,
-              child: const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(color: Colors.white),
-                    SizedBox(height: 16),
-                    Text(
-                      'Hesap siliniyor...',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600),
-                    ),
-                  ],
+            PopScope(
+              canPop: false, // yarıda bırakılıp ekrandan çıkılmasın
+              child: Container(
+                color: Colors.black54,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CircularProgressIndicator(color: Colors.white),
+                      const SizedBox(height: 16),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        child: Text(
+                          _silmeAdimi.metin,
+                          key: ValueKey(_silmeAdimi),
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Lütfen uygulamayı kapatma.',
+                        style: TextStyle(color: Colors.white70, fontSize: 13),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -663,7 +700,7 @@ class _ModalButton extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
+              color: color.withValues(alpha: 0.1),
               shape: BoxShape.circle,
             ),
             child: Icon(icon, color: color, size: 32),
@@ -758,6 +795,37 @@ class _PasswordConfirmDialogState extends State<_PasswordConfirmDialog> {
           child: const Text('Onayla'),
         ),
       ],
+    );
+  }
+}
+
+/// Hesap silme onayındaki bilgi satırı.
+class _SilmeMaddesi extends StatelessWidget {
+  const _SilmeMaddesi({required this.ikon, required this.metin});
+
+  final IconData ikon;
+  final String metin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(ikon, size: 18, color: Colors.red.shade300),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              metin,
+              style: TextStyle(fontSize: 13.5, height: 1.45, color: context.kcSub),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -9,10 +9,12 @@ import 'package:erzurum_kampus/screens/Post.dart';
 import 'package:erzurum_kampus/screens/PostCard.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/screens/login_screen.dart';
-import 'package:erzurum_kampus/screens/notes/NoteFeedScreen.dart';
+import 'package:erzurum_kampus/notlar/ekranlar/notlar_ekrani.dart';
 import 'package:erzurum_kampus/screens/options_side_menu.dart';
+import 'package:erzurum_kampus/services/ilan_akisi.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:erzurum_kampus/widgets/ad_banner_widget.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -29,21 +31,28 @@ class FeedScreen extends StatefulWidget {
 }
 
 class _FeedScreenState extends State<FeedScreen> {
-  // ── Firebase referansları (Aktif Edildi) ─────────────────────────────────
+  // ── Firebase referansları ────────────────────────────────────────────────
   final _auth = FirebaseAuth.instance;
   final _db   = FirebaseFirestore.instance;
   String get _userId => _auth.currentUser?.uid ?? '';
 
-  StreamSubscription<QuerySnapshot>? _postSubscription;
+  StreamSubscription<User?>? _authSubscription;
   StreamSubscription<QuerySnapshot>? _mesajSubscription;
   StreamSubscription<QuerySnapshot>? _blockedSubscription;
 
   Set<String> _engellenenler = {};
 
-  // ── State ─────────────────────────────────────────────────────────────────
+  // ── Akışlar ──────────────────────────────────────────────────────────────
+  // Her sekmenin kendi sayfalı akışı var: ilk sayfa canlı, eskiler kaydırdıkça
+  // gelir. Sekmeye geri dönünce baştan yüklenmez; kaydırma konumu da korunur
+  // (PageStorageKey).
+  final Map<String, IlanAkisi> _akislar = {};
 
-  final Map<String, Post> _tumSonuclar = <String, Post>{};
-  final List<Post> _postListesi = [];
+  /// Filtre ya da engel yüzünden ekranda az ilan kalınca kendiliğinden okunan
+  /// sayfa sayısı. Sınır, boş bir filtre için sınırsız okuma yapılmasın diye.
+  int _otomatikSayfa = 0;
+  static const _otomatikSayfaSiniri = 5;
+  static const _azIlan = 6;
 
   String _paylasimTuru = 'İkinci El Eşya';
   int _tabIndex = 0;
@@ -51,9 +60,6 @@ class _FeedScreenState extends State<FeedScreen> {
   FilterOptions _aktifFiltre = FilterOptions();
   String? _profileImageUrl;
   int _unreadCount = 0;
-
-  bool _isLoading = false;
-  int _refreshStartMs = 0;
 
   final ScrollController _scrollController = ScrollController();
 
@@ -64,11 +70,26 @@ class _FeedScreenState extends State<FeedScreen> {
     _TabDef(label: 'Notlar',     paylasimTuru: 'Notlar'),
   ];
 
+  IlanAkisi get _akis => _akislar.putIfAbsent(
+        _paylasimTuru,
+        () => IlanAkisi(
+          paylasimTuru: _paylasimTuru,
+          kullaniciUid: _userId.isEmpty ? null : _userId,
+        )
+          ..addListener(_akisDegisti)
+          ..baslat(),
+      );
+
+  /// Ekranda gösterilecek ilanlar: akış + engel + filtre.
+  List<Post> get _postListesi =>
+      [for (final p in _akis.ilanlar) if (_filtreyiGecti(p)) p];
+
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_kaydirildi);
     _initAuthStateListener();
-    _getData();
+    _akis; // ilk sekmenin akışını başlat
     _kontrolMesajlar();
     _kendiProfilimiGetir();
     _bildirimIzniKontrol();
@@ -119,90 +140,95 @@ class _FeedScreenState extends State<FeedScreen> {
 
   @override
   void dispose() {
+    _authSubscription?.cancel();
     _durdurDinleyiciler();
+    _akislariKapat();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _akislariKapat() {
+    for (final akis in _akislar.values) {
+      akis
+        ..removeListener(_akisDegisti)
+        ..dispose();
+    }
+    _akislar.clear();
+  }
+
   void _initAuthStateListener() {
-    _auth.authStateChanges().listen((User? user) {
-      if (user == null && mounted) {
+    String? oncekiUid = _auth.currentUser?.uid;
+    _authSubscription = _auth.authStateChanges().listen((User? user) {
+      if (!mounted) return;
+      if (user == null) {
         _durdurDinleyiciler();
         _engellenenler = {};
-      } else if (user != null && mounted) {
+      } else {
         _engellenenDinle();
+        _kontrolMesajlar();
+      }
+      // Hesap değişti: akışlar yeni kullanıcıyla (kendi ilanını hemen görme
+      // kuralı için) yeniden kurulsun.
+      if (user?.uid != oncekiUid) {
+        oncekiUid = user?.uid;
+        setState(_akislariKapat);
       }
     });
   }
 
   // ══════════════════════════════════════════════════════════════════════════
-  //  GERÇEK VERİ ÇEKİMİ (Mock'lar silindi, burası aktif edildi)
+  //  AKIŞ
   // ══════════════════════════════════════════════════════════════════════════
-  void _getData() {
-    _refreshStartMs = DateTime.now().millisecondsSinceEpoch;
-    setState(() => _isLoading = true);
 
-    _postSubscription?.cancel();
-    
-    // Posts koleksiyonunu tarih sırasına göre dinliyoruz
-    _postSubscription = _db
-        .collection('Posts')
-        .where('paylasimTuru', isEqualTo: _paylasimTuru) // Yükü veritabanına bırak
-        .orderBy('tarih', descending: true)
-        .limit(20)
-        .snapshots()
-        .listen(
-      (snapshot) {
-        _tumSonuclar.clear();
-        
-        for (final doc in snapshot.docs) {
-          // doc.data() Map döner, bunu Post modeline çeviriyoruz
-          final data = doc.data();
-          final post = Post.fromMap(data, doc.id);
-          
-          if (post != null) {
-            _tumSonuclar[post.documentId ?? doc.id] = post;
-          }
-        }
-        _gosterAktifTab();
-      },
-      onError: (Object e) {
-        _stopRefresh();
-      },
-    );
+  void _akisDegisti() {
+    if (!mounted) return;
+    setState(() {});
+    _gerekirseDahaYukle();
+  }
+
+  void _kaydirildi() {
+    if (!_scrollController.hasClients) return;
+    final konum = _scrollController.position;
+    _akis.ustte = konum.pixels < 240;
+    if (konum.extentAfter < 1500) _akis.dahaFazlaYukle();
+  }
+
+  /// Filtre ya da engel yüzünden ekranda az ilan kaldıysa birkaç sayfa daha
+  /// okur; liste kaydırılamayacak kadar kısa kalmasın.
+  void _gerekirseDahaYukle() {
+    final akis = _akis;
+    if (akis.ilkYukleme ||
+        akis.sayfaYukleniyor ||
+        !akis.dahaVar ||
+        akis.sayfaHatasi != null ||
+        _otomatikSayfa >= _otomatikSayfaSiniri ||
+        _postListesi.length >= _azIlan) {
+      return;
+    }
+    _otomatikSayfa++;
+    scheduleMicrotask(akis.dahaFazlaYukle);
+  }
+
+  void _yenileriGoster() {
+    _akis.yenileriGoster();
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(0,
+          duration: const Duration(milliseconds: 350),
+          curve: const Cubic(0.25, 1, 0.5, 1));
+    }
   }
 
   // ══════════════════════════════════════════════════════════════════════════
   //  FİLTRELEME
   // ══════════════════════════════════════════════════════════════════════════
-  void _gosterAktifTab() {
-    final List<Post> filtrelenmis = _tumSonuclar.values.where((p) {
-      if (p.paylasimTuru != _paylasimTuru) return false;
-      return _filtreyiGecti(p);
-    }).toList()
-      ..sort((a, b) {
-        final tsA = a.timestamp;
-        final tsB = b.timestamp;
-        if (tsA == null && tsB == null) return 0;
-        if (tsA == null) return 1;
-        if (tsB == null) return -1;
-        return tsB.compareTo(tsA);
-      });
 
-
+  /// Filtre ya da engel listesi değişti: listeyi baştan göster.
+  void _filtreDegisti() {
     if (!mounted) return;
-    setState(() {
-      _postListesi
-        ..clear()
-        ..addAll(filtrelenmis);
-      _isLoading = false;
-    });
-
-    if (_scrollController.hasClients) {
-      _scrollController.animateTo(0,
-          duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
-    }
-    _stopRefresh();
+    _otomatikSayfa = 0;
+    setState(() {});
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    _gerekirseDahaYukle();
   }
 
   bool _filtreyiGecti(Post post) {
@@ -248,13 +274,11 @@ class _FeedScreenState extends State<FeedScreen> {
       currentFilter: _aktifFiltre,
       onApply: (FilterOptions options) {
         _aktifFiltre = options;
-        _gosterAktifTab();
-        if (mounted) setState(() {});
+        _filtreDegisti();
       },
       onReset: () {
         _aktifFiltre = FilterOptions();
-        _gosterAktifTab();
-        if (mounted) setState(() {});
+        _filtreDegisti();
       },
     );
   }
@@ -271,25 +295,27 @@ class _FeedScreenState extends State<FeedScreen> {
         .listen((snapshot) {
       if (!mounted) return;
       setState(() => _unreadCount = snapshot.docs.length);
-    });
+    }, onError: (Object e) => debugPrint('Okunmamış mesajlar dinlenemedi: $e'));
   }
 
   Future<void> _kendiProfilimiGetir() async {
     if (_userId.isEmpty) return;
-    
-    final doc = await _db.collection('users').doc(_userId).get();
-    if (doc.exists && mounted) {
-      setState(() {
-        _profileImageUrl = doc.data()?['profilResmiUrl']; // Veritabanından direkt alıyoruz
-      });
+    try {
+      final doc = await _db.collection('users').doc(_userId).get();
+      if (doc.exists && mounted) {
+        setState(() => _profileImageUrl = doc.data()?['profilResmiUrl']);
+      }
+    } catch (e) {
+      debugPrint('Profil fotoğrafı okunamadı: $e');
     }
   }
+
   void _onTabChanged(int index) {
     // Notlar sekmesi: ayrı sayfaya yönlendir, tabIndex değişmez
     if (index == 3) {
       Navigator.push(
         context,
-        MaterialPageRoute(builder: (_) => const NoteFeedScreen()),
+        MaterialPageRoute(builder: (_) => const NotlarEkrani()),
       );
       return;
     }
@@ -302,17 +328,17 @@ class _FeedScreenState extends State<FeedScreen> {
       return;
     }
 
-    // ÖNCE sekmeyi değiştirip arayüzü güncelliyoruz
+    // Sekmenin akışı daha önce açıldıysa olduğu gibi, kaldığı yerden gelir.
     setState(() {
       _tabIndex = index;
       _paylasimTuru = _tabs[index].paylasimTuru;
-      _postListesi.clear(); // Yeni sekmeye geçerken eski listeyi temizle
     });
-    
     _temizleTabaOzelFiltreler();
-    
-    // SONRA yeni sekmeye göre verileri sunucudan istiyoruz
-    _getData();
+    _otomatikSayfa = 0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _kaydirildi();
+    });
+    _gerekirseDahaYukle();
   }
 
   void _temizleTabaOzelFiltreler() {
@@ -327,22 +353,12 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   Future<void> _yenile() async {
-    _tumSonuclar.clear();
-    if (mounted) setState(() => _postListesi.clear());
-    _getData();
+    _otomatikSayfa = 0;
     _kontrolMesajlar();
-  }
-
-  void _stopRefresh() {
-    final elapsed = DateTime.now().millisecondsSinceEpoch - _refreshStartMs;
-    final remaining = (1500 - elapsed).clamp(0, 1500);
-    Future.delayed(Duration(milliseconds: remaining), () {
-      if (mounted) setState(() => _isLoading = false);
-    });
+    await _akis.yenile();
   }
 
   void _durdurDinleyiciler() {
-    _postSubscription?.cancel();
     _mesajSubscription?.cancel();
     _blockedSubscription?.cancel();
   }
@@ -358,11 +374,11 @@ class _FeedScreenState extends State<FeedScreen> {
         .snapshots()
         .listen((snap) {
       final yeni = snap.docs.map((d) => d.id).toSet();
-      if (yeni != _engellenenler) {
+      if (yeni.length != _engellenenler.length || !yeni.containsAll(_engellenenler)) {
         _engellenenler = yeni;
-        _gosterAktifTab();
+        _filtreDegisti();
       }
-    });
+    }, onError: (Object e) => debugPrint('Engellenenler dinlenemedi: $e'));
   }
 
   void _guestUyari() {
@@ -458,47 +474,30 @@ class _FeedScreenState extends State<FeedScreen> {
                     if (field == 'hedefKitle') _aktifFiltre.hedefKitle = null;
                     if (field == 'etiket') _aktifFiltre.etiket = null;
                   });
-                  _gosterAktifTab();
+                  _filtreDegisti();
                 },
               ),
               Expanded(
-                child: RefreshIndicator(
-                  color: AppColors.accent,
-                  onRefresh: _yenile,
-                  child: _isLoading && _postListesi.isEmpty
-                      ? const _LoadingIndicator()
-                      : _postListesi.isEmpty
-                          ? _EmptyState(paylasimTuru: _paylasimTuru)
-                          : ListView.builder(
-                              controller: _scrollController,
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.fromLTRB(0, 0, 0, 120),
-                              cacheExtent: 1200,
-                              addRepaintBoundaries: false,
-                              itemCount: _postListesi.length +
-                                  (_postListesi.length ~/ 3),
-                              itemBuilder: (_, i) {
-                                if ((i + 1) % 4 == 0) {
-                                  return Padding(
-                                    key: ValueKey('ad_feed_$i'),
-                                    padding: const EdgeInsets.symmetric(vertical: 4),
-                                    child: const AdBannerWidget(),
-                                  );
-                                }
-                                final postIndex = i - (i ~/ 4);
-                                final post = _postListesi[postIndex];
-                                return RepaintBoundary(
-                                  child: PostCard(
-                                    key: ValueKey(post.documentId),
-                                    post: post,
-                                    onTap: () {},
-                                    onMessage: () {},
-                                    onBookmark: () {},
-                                    currentUserId: _userId,
-                                  ),
-                                );
-                              },
-                            ),
+                child: Stack(
+                  children: [
+                    RefreshIndicator(
+                      color: AppColors.accent,
+                      onRefresh: _yenile,
+                      child: _buildListe(),
+                    ),
+                    // Aşağıdayken gelen yeni ilanlar: liste zıplamaz, buradan eklenir.
+                    Positioned(
+                      top: 10,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: _YeniIlanDugmesi(
+                          sayi: _akis.yeniIlanSayisi,
+                          onTap: _yenileriGoster,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -513,7 +512,81 @@ class _FeedScreenState extends State<FeedScreen> {
     );
   }
 
- Widget _buildFabs() {
+  Widget _buildListe() {
+    final akis = _akis;
+    final ilanlar = _postListesi;
+
+    if (ilanlar.isEmpty) {
+      final hata = akis.hata != null;
+      final araniyor = akis.ilkYukleme ||
+          akis.sayfaYukleniyor ||
+          (akis.dahaVar &&
+              akis.sayfaHatasi == null &&
+              _otomatikSayfa < _otomatikSayfaSiniri);
+      // Boşken de kaydırılabilir: aşağı çekip yenilemek her durumda çalışsın.
+      return LayoutBuilder(
+        builder: (context, kutu) => ListView(
+          key: PageStorageKey('akis_bos_$_paylasimTuru'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            SizedBox(
+              height: kutu.maxHeight,
+              child: hata
+                  ? _HataDurumu(onTekrar: _yenile)
+                  : araniyor
+                      ? const _LoadingIndicator()
+                      : _EmptyState(
+                          paylasimTuru: _paylasimTuru,
+                          filtreli: !_aktifFiltre.isEmpty,
+                        ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final ogeSayisi = ilanlar.length + (ilanlar.length ~/ 3);
+    return ListView.builder(
+      key: PageStorageKey('akis_$_paylasimTuru'),
+      controller: _scrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(0, 0, 0, 120),
+      cacheExtent: 1200,
+      addRepaintBoundaries: false,
+      itemCount: ogeSayisi + 1,
+      itemBuilder: (_, i) {
+        if (i == ogeSayisi) {
+          return _AkisSonu(
+            yukleniyor: akis.sayfaYukleniyor,
+            hata: akis.sayfaHatasi != null,
+            cevrimDisi: akis.cevrimDisi,
+            bitti: !akis.dahaVar,
+            onTekrar: akis.dahaFazlaYukle,
+          );
+        }
+        if ((i + 1) % 4 == 0) {
+          return Padding(
+            key: ValueKey('ad_feed_$i'),
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: const AdBannerWidget(),
+          );
+        }
+        final post = ilanlar[i - (i ~/ 4)];
+        return RepaintBoundary(
+          key: ValueKey(post.documentId),
+          child: PostCard(
+            post: post,
+            onTap: () {},
+            onMessage: () {},
+            onBookmark: () {},
+            currentUserId: _userId,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildFabs() {
     final filterLabel = _aktifFiltre.activeCount > 0
         ? 'Filtrele (${_aktifFiltre.activeCount})'
         : 'Filtrele';
@@ -898,7 +971,7 @@ class _FilterChipItem extends StatelessWidget {
         color: AppColors.accentSoft,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: AppColors.accent.withOpacity(0.3),
+          color: AppColors.accent.withValues(alpha: 0.3),
         ),
       ),
       child: Row(
@@ -942,12 +1015,14 @@ class _LoadingIndicator extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.paylasimTuru});
+  const _EmptyState({required this.paylasimTuru, this.filtreli = false});
   final String paylasimTuru;
+  final bool filtreli;
 
   @override
   Widget build(BuildContext context) {
     final (IconData icon, String msg) = switch (paylasimTuru) {
+      _ when filtreli  => (Icons.filter_alt_off_outlined, 'Bu filtreye uyan ilan yok'),
       'İkinci El Eşya' => (Icons.storefront_outlined, 'Henüz ikinci el ilan yok'),
       'Kayıp Eşya'     => (Icons.search_off_rounded, 'Kayıp eşya ilanı bulunamadı'),
       'Bağış'          => (Icons.volunteer_activism_outlined, 'Henüz bağış ilanı yok'),
@@ -969,13 +1044,182 @@ class _EmptyState extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Aşağı çekerek yenile',
+            filtreli
+                ? 'Filtreleri değiştirip yeniden bakabilirsin'
+                : 'Aşağı çekerek yenile',
             style: Theme.of(context)
                 .textTheme
                 .bodySmall
                 ?.copyWith(color: AppColors.textMuted),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ── Yeni ilan düğmesi ─────────────────────────────────────────────────────────
+// Kullanıcı aşağıdayken gelen ilanları duyurur; dokununca başa döner.
+class _YeniIlanDugmesi extends StatelessWidget {
+  const _YeniIlanDugmesi({required this.sayi, required this.onTap});
+
+  final int sayi;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final gorunur = sayi > 0;
+    return IgnorePointer(
+      ignoring: !gorunur,
+      child: AnimatedSlide(
+        offset: gorunur ? Offset.zero : const Offset(0, -0.6),
+        duration: Duration(milliseconds: gorunur ? 260 : 180),
+        curve: const Cubic(0.25, 1, 0.5, 1),
+        child: AnimatedOpacity(
+          opacity: gorunur ? 1 : 0,
+          duration: Duration(milliseconds: gorunur ? 200 : 140),
+          child: Semantics(
+            button: true,
+            label: '$sayi yeni ilan, başa dön',
+            child: GestureDetector(
+              onTap: onTap,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF4F46E5), Color(0xFF7C3AED)],
+                  ),
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF4F46E5).withValues(alpha: 0.35),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.arrow_upward_rounded, color: Colors.white, size: 18),
+                    const SizedBox(width: 6),
+                    Text(
+                      sayi == 1 ? '1 yeni ilan' : '$sayi yeni ilan',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Akışın sonu ───────────────────────────────────────────────────────────────
+// Sonraki sayfa yükleniyor / okunamadı / hepsi görüldü.
+class _AkisSonu extends StatelessWidget {
+  const _AkisSonu({
+    required this.yukleniyor,
+    required this.hata,
+    required this.cevrimDisi,
+    required this.bitti,
+    required this.onTekrar,
+  });
+
+  final bool yukleniyor;
+  final bool hata;
+  final bool cevrimDisi;
+  final bool bitti;
+  final VoidCallback onTekrar;
+
+  @override
+  Widget build(BuildContext context) {
+    if (yukleniyor) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.accent),
+          ),
+        ),
+      );
+    }
+    if (hata) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+        child: KampusIpucu(
+          ton: cevrimDisi ? KampusTon.bilgi : KampusTon.uyari,
+          ikon: cevrimDisi ? Icons.wifi_off_rounded : Icons.cloud_off_rounded,
+          baslik: cevrimDisi
+              ? 'Devamı için bağlantı gerekiyor'
+              : 'Daha fazla ilan yüklenemedi',
+          mesaj: 'İnternetin gelince kaldığın yerden devam edebilirsin.',
+          yogun: true,
+          aksiyonlar: [
+            KampusIpucuAksiyonu(
+              etiket: 'Tekrar Dene',
+              ikon: Icons.refresh_rounded,
+              onTap: onTekrar,
+            ),
+          ],
+        ),
+      );
+    }
+    if (bitti) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 28),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.check_circle_outline_rounded, size: 16, color: context.kcMuted),
+            const SizedBox(width: 6),
+            Text(
+              'Hepsini gördün · Yeni ilanlar geldikçe burada',
+              style: TextStyle(fontSize: 12, color: context.kcMuted),
+            ),
+          ],
+        ),
+      );
+    }
+    return const SizedBox(height: 24);
+  }
+}
+
+// ── İlk sayfa okunamadı ───────────────────────────────────────────────────────
+class _HataDurumu extends StatelessWidget {
+  const _HataDurumu({required this.onTekrar});
+
+  final Future<void> Function() onTekrar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: KampusIpucu(
+          ton: KampusTon.uyari,
+          ikon: Icons.cloud_off_rounded,
+          baslik: 'İlanlar yüklenemedi',
+          mesaj: 'Bağlantını kontrol edip tekrar dener misin? Aşağı çekerek de yenileyebilirsin.',
+          aksiyonlar: [
+            KampusIpucuAksiyonu(
+              etiket: 'Tekrar Dene',
+              ikon: Icons.refresh_rounded,
+              vurgulu: true,
+              onTap: () => onTekrar(),
+            ),
+          ],
+        ),
       ),
     );
   }

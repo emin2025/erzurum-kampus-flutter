@@ -18,7 +18,9 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.extrour.etukampus"
-    compileSdk = flutter.compileSdkVersion
+    // Google Play zorunluluğu: Android 16 (API 36) hedeflenmeli.
+    // Flutter varsayılanına bırakmak yerine sabitlendi ki SDK sürümü değişse de düşmesin.
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -33,7 +35,7 @@ android {
     defaultConfig {
         applicationId = "com.extrour.etukampus"
         minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

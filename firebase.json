@@ -22,6 +22,20 @@
       }
     }
   },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "bildirimler",
+      "ignore": ["node_modules", ".git", "test", "entegrasyon", "*.log", "*.local"]
+    }
+  ],
   "hosting": {
     "public": "public",
     "ignore": [
