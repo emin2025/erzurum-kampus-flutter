@@ -5,7 +5,7 @@ import 'package:erzurum_kampus/core/yonetici.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/NotificationService.dart';
 import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
-import 'package:erzurum_kampus/screens/login_screen.dart';
+import 'package:erzurum_kampus/giris/ekranlar/giris_ekrani.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/notlar_ekrani.dart';
 import 'package:erzurum_kampus/services/hesap_silme_service.dart';
 import 'package:erzurum_kampus/services/kullanici_profil_senkron.dart';
@@ -13,6 +13,7 @@ import 'package:erzurum_kampus/services/legal_service.dart';
 import 'package:erzurum_kampus/services/theme_service.dart';
 import 'package:erzurum_kampus/theme/app_theme.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -20,7 +21,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'firebase_options.dart';
 import 'package:intl/date_symbol_data_local.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,10 +29,20 @@ void main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
 
-  await MobileAds.instance.initialize();
-  await ThemeService.instance.load();
-  await AdConsentService.instance.load();
-  await KapatilanIpuclari.yukle();
+  // Reklam SDK'sı burada beklenmez: ilk reklam alanı onu başlatır
+  // (bkz. ReklamSdk). Kalan hazırlıklar birbirinden bağımsız, birlikte yürür.
+  await Future.wait([
+    ThemeService.instance.load(),
+    AdConsentService.instance.load(),
+    KapatilanIpuclari.yukle(),
+    initializeDateFormatting('tr_TR', null),
+  ]);
+
+  // Giriş ekranlarındaki Outfit yazı tipinin lisansı (SIL OFL 1.1).
+  LicenseRegistry.addLicense(() async* {
+    final metin = await rootBundle.loadString('assets/fonts/Outfit-OFL.txt');
+    yield LicenseEntryWithLineBreaks(const ['Outfit'], metin);
+  });
 
   // Bilgilendirme bildirimleri (KampusToast) her ekranın üstünde, sayfa
   // kapansa bile görünebilsin diye kök navigator'a bağlanır.
@@ -55,8 +65,6 @@ void main() async {
       statusBarIconBrightness: Brightness.dark,
     ),
   );
-
-  await initializeDateFormatting('tr_TR', null);
 
   // iPad'de tüm yönlere izin ver (Info.plist'ten); iPhone ve Android'de dikey kilitle
   final view = WidgetsBinding.instance.platformDispatcher.views.first;
@@ -98,8 +106,9 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
   void _askAdConsentOnce() {
     if (AdConsentService.instance.hasAsked) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      // Bildirim izni penceresiyle çakışmasın diye kısa bir gecikme.
-      Future.delayed(const Duration(seconds: 2), () {
+      // Bildirim izni penceresiyle ve açılış animasyonuyla (3 sn) çakışmasın:
+      // animasyonun ortasında açılan pencere akışı keser.
+      Future.delayed(const Duration(milliseconds: 3800), () {
         final ctx = NotificationService.navigatorKey.currentContext;
         if (ctx != null) AdConsentService.instance.askOnceIfNeeded(ctx);
       });
@@ -215,7 +224,7 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
           darkTheme: AppTheme.dark,
           // Sistem karanlık modu devre dışı — sadece uygulama içi toggle çalışır
           themeMode: themeMode,
-          home: const LoginScreen(),
+          home: const GirisEkrani(acilis: true),
         );
       },
     );

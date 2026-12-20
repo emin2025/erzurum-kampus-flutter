@@ -1,10 +1,9 @@
-import 'package:erzurum_kampus/screens/forgot_password_screen.dart';
+import 'package:erzurum_kampus/giris/ekranlar/sifre_sifirla_ekrani.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart'; // Kendi renk dosyanın yolunu ayarla
 
 // Şifremi Unuttum ekranının import'unu kendi projene göre ayarla:
-// import 'forgot_password_screen.dart'; 
 
 class SifreDegismeEkrani extends StatefulWidget {
   const SifreDegismeEkrani({super.key});
@@ -175,7 +174,7 @@ class _SifreDegismeEkraniState extends State<SifreDegismeEkrani> with SingleTick
                     alignment: Alignment.centerRight,
                     child: TextButton(
                       onPressed: () {
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const ForgotPasswordScreen()));
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => SifreSifirlaEkrani(eposta: FirebaseAuth.instance.currentUser?.email)));
                       },
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

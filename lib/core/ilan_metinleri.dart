@@ -38,10 +38,8 @@ abstract final class IlanMetinleri {
   }
 
   /// İlanın kapak görseli (yoksa null) — sohbetteki ilan kartı için.
-  static String? kapakResmi(Post post) {
-    final resimler = post.gosterilecekResimler;
-    return (resimler != null && resimler.isNotEmpty) ? resimler.first : null;
-  }
+  /// Kart küçük olduğundan hafif sürüm yeter.
+  static String? kapakResmi(Post post) => post.kartResimleri.firstOrNull;
 
   /// "Nihat Doğan" / "NİHAT DOĞAN" → "Nihat D."
   ///

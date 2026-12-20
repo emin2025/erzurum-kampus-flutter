@@ -1,6 +1,6 @@
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
+import 'package:erzurum_kampus/services/profil_fotografi.dart';
 
 class UserInfo {
   final String ad;
@@ -14,16 +14,16 @@ class PostCacheService {
   PostCacheService._();
   static final PostCacheService instance = PostCacheService._();
 
-  // ── Cache Map'leri ────────────────────────────────────────────────────────
-  final Map<String, String?> _profilUrlCache   = {};
-  final Map<String, UserInfo?> _kullaniciAdCache = {};
-  final Map<String, bool> _favoriCache         = {};
-  final Map<String, bool> _videoVarCache       = {};
+  // ── Önbellek ──────────────────────────────────────────────────────────────
+  // Değerler değil Future'lar saklanır: aynı satıcının on kartı aynı anda
+  // açıldığında on ayrı istek yerine hepsi tek isteği bekler.
+  final Map<String, Future<Map<String, dynamic>?>> _kullaniciBelgeleri = {};
+  final Map<String, Future<Set<String>>> _favoriKumeleri = {};
+  final Map<String, bool> _videoVarCache = {};
 
   void clearAll() {
-    _profilUrlCache.clear();
-    _kullaniciAdCache.clear();
-    _favoriCache.clear();
+    _kullaniciBelgeleri.clear();
+    _favoriKumeleri.clear();
     _videoVarCache.clear();
   }
 
@@ -31,25 +31,30 @@ class PostCacheService {
   /// kartlar ve detay eski video bilgisini göstermesin.
   void ilanDegisti(String postId) => _videoVarCache.remove(postId);
 
+  /// Kullanıcı belgesi; uid başına oturumda bir okuma. Bağlantı hatasında
+  /// sonuç tutulmaz, sonraki kart yeniden dener.
+  Future<Map<String, dynamic>?> _kullaniciBelgesi(String userId) =>
+      _kullaniciBelgeleri[userId] ??= () async {
+        try {
+          final doc = await FirebaseFirestore.instance
+              .collection('users')
+              .doc(userId)
+              .get();
+          return doc.data();
+        } catch (e) {
+          _kullaniciBelgeleri.remove(userId);
+          return null;
+        }
+      }();
+
   // ══════════════════════════════════════════════════════════════════════════
   //  PROFİL FOTOĞRAFI
   // ══════════════════════════════════════════════════════════════════════════
+  /// Gelen kutusu, sohbet ve profil ekranıyla aynı kural: belgedeki adres,
+  /// yoksa Storage'daki eski yol (bkz. [ProfilFotografi]).
   Future<String?> getProfilUrl(String userId) async {
     if (userId.isEmpty) return null;
-    if (_profilUrlCache.containsKey(userId)) return _profilUrlCache[userId];
-
-    try {
-      final ref = FirebaseStorage.instance
-          .ref()
-          .child('profil_images/${userId}_.jpg');
-      
-      final uri = await ref.getDownloadURL(); // URL büyük harfle düzeltildi
-      _profilUrlCache[userId] = uri.toString();
-      return uri.toString();
-    } catch (e) {
-      _profilUrlCache[userId] = null;
-      return null;
-    }
+    return ProfilFotografi.coz(userId, await _kullaniciBelgesi(userId));
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -57,51 +62,46 @@ class PostCacheService {
   // ══════════════════════════════════════════════════════════════════════════
   Future<UserInfo?> getKullaniciAdi(String userId) async {
     if (userId.isEmpty) return null;
-    if (_kullaniciAdCache.containsKey(userId)) return _kullaniciAdCache[userId];
-
-    try {
-      final doc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(userId)
-          .get();
-          
-      if (doc.exists) {
-        // Flutter'a uygun Map yapısı düzeltildi
-        final data = doc.data();
-        final ad    = _capitalize(data?['ad'] as String? ?? '');
-        final soyad = _capitalize(data?['soyad'] as String? ?? '');
-        
-        final info = UserInfo(ad: ad, soyad: soyad);
-        _kullaniciAdCache[userId] = info;
-        return info;
-      }
-      _kullaniciAdCache[userId] = null;
-      return null;
-    } catch (e) {
-      return null;
-    }
+    final data = await _kullaniciBelgesi(userId);
+    if (data == null) return null;
+    return UserInfo(
+      ad: _capitalize(data['ad'] as String? ?? ''),
+      soyad: _capitalize(data['soyad'] as String? ?? ''),
+    );
   }
 
   // ══════════════════════════════════════════════════════════════════════════
   //  FAVORİ DURUMU
   // ══════════════════════════════════════════════════════════════════════════
+  /// Kullanıcının favorileri tek sorguyla bir kez okunur; kartlar bu kümeye
+  /// bakar (eskiden her kart ayrı bir belge okuyordu).
+  Future<Set<String>> _favoriler(String uid) =>
+      _favoriKumeleri[uid] ??= () async {
+        try {
+          final q = await FirebaseFirestore.instance
+              .collection('users')
+              .doc(uid)
+              .collection('favorites')
+              .get();
+          return {
+            for (final d in q.docs) ...[
+              d.id,
+              if (d.data()['postId'] case final String id when id.isNotEmpty) id,
+            ],
+          };
+        } catch (e) {
+          _favoriKumeleri.remove(uid);
+          rethrow;
+        }
+      }();
+
   Future<bool> isFavori({
     required String currentUserId,
     required String postId,
   }) async {
     if (currentUserId.isEmpty || postId.isEmpty) return false;
-    final key = '${currentUserId}_$postId';
-    if (_favoriCache.containsKey(key)) return _favoriCache[key]!;
-
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(currentUserId)
-          .collection('favorites')
-          .doc(postId)
-          .get();
-      _favoriCache[key] = doc.exists;
-      return doc.exists;
+      return (await _favoriler(currentUserId)).contains(postId);
     } catch (e) {
       return false;
     }
@@ -111,11 +111,12 @@ class PostCacheService {
     required String currentUserId,
     required String postId,
   }) async {
-    final key = '${currentUserId}_$postId';
-    final suankiDurum = _favoriCache[key] ?? false;
+    final kume = await _favoriler(currentUserId);
+    final suankiDurum = kume.contains(postId);
     final yeniDurum = !suankiDurum;
 
-    _favoriCache[key] = yeniDurum;
+    // Hemen işaretle; yazma başarısız olursa geri al.
+    yeniDurum ? kume.add(postId) : kume.remove(postId);
 
     final ref = FirebaseFirestore.instance
         .collection('users')
@@ -132,7 +133,7 @@ class PostCacheService {
         await ref.delete();
       }
     } catch (e) {
-      _favoriCache[key] = suankiDurum;
+      suankiDurum ? kume.add(postId) : kume.remove(postId);
       rethrow;
     }
 
@@ -145,11 +146,14 @@ class PostCacheService {
   Future<bool> videoVarMi({
     required String postId,
     List<String>? videoResimFromPost,
+    List<String>? videolarFromPost,
   }) async {
     if (videoResimFromPost != null && videoResimFromPost.isNotEmpty) {
       _videoVarCache[postId] = true;
       return true;
     }
+    // İlan belgesi zaten elde: video bilgisi için onu yeniden okumaya gerek yok.
+    if (videolarFromPost != null) return videolarFromPost.isNotEmpty;
 
     if (postId.isEmpty) return false;
     if (_videoVarCache.containsKey(postId)) return _videoVarCache[postId]!;

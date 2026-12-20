@@ -1004,7 +1004,8 @@ class _Galeri extends StatefulWidget {
 }
 
 class _GaleriState extends State<_Galeri> {
-  final _sayfalar = PageController(viewportFraction: 0.6);
+  // keepPage: false — dıştaki kaydırmanın PageStorage kaydını sayfa sanmasın.
+  final _sayfalar = PageController(viewportFraction: 0.6, keepPage: false);
   int _aktif = 0;
 
   @override

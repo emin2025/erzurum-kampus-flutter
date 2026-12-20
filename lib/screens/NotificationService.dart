@@ -32,9 +32,11 @@ class NotificationService {
   //  BAŞLAT
   // ══════════════════════════════════════════════════════════════════════════
 
+  /// İzin burada istenmez: sistem penceresi açılışı bekletiyordu (ilk
+  /// kurulumda uygulama, kullanıcı pencereye cevap verene kadar açılmıyordu).
+  /// İzin, kullanıcı akışı gördükten sonra [izinIste] ile sorulur.
   Future<void> initialize() async {
     OneSignal.initialize(_appId);
-    await OneSignal.Notifications.requestPermission(true);
 
     // Token hazır olduğunda Firestore'a kaydet
     OneSignal.User.pushSubscription.addObserver((state) {
@@ -72,6 +74,14 @@ class NotificationService {
       event.preventDefault();
       event.notification.display();
     });
+  }
+
+  /// Sistem izin penceresini gösterir; daha önce sorulduysa (reddedildiyse)
+  /// false döner, çağıran yumuşak bir hatırlatma gösterebilir.
+  Future<bool> izinIste() async {
+    if (OneSignal.Notifications.permission) return true;
+    if (!await OneSignal.Notifications.canRequest()) return false;
+    return OneSignal.Notifications.requestPermission(true);
   }
 
   // ── Token gelince Firestore güncelle ──────────────────────────────────────

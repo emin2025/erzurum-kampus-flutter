@@ -1,0 +1,55 @@
+# Codemagic: iOS sürümünü bulutta (Mac'te) derleyip App Store Connect'e
+# (TestFlight) gönderir. Derleme yalnızca elle başlatılır.
+#
+# Bir kerelik kurulum:
+#  1. codemagic.io → GitHub ile giriş → bu depoyu ekle → "codemagic.yaml" seç.
+#  2. Team settings → Integrations → Developer Portal → App Store Connect API
+#     anahtarını "Erzurum Kampus" adıyla ekle (Issuer ID, Key ID, .p8 dosyası).
+#  3. Team settings → Code signing identities → iOS certificates → "Generate
+#     certificate" (App Store dağıtım sertifikası), sonra iOS provisioning
+#     profiles → "Fetch profiles" ile com.extrour.erzurumkampus profilini al.
+#  4. APP_STORE_APP_ID: App Store Connect → Uygulama → Uygulama Bilgileri →
+#     "Apple Kimliği" (yalnızca rakamlar).
+workflows:
+  ios-app-store:
+    name: iOS - App Store
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: Erzurum Kampus
+    environment:
+      flutter: 3.41.7
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.extrour.erzurumkampus
+      vars:
+        APP_STORE_APP_ID: "6769484142"
+    scripts:
+      - name: Paketleri al
+        script: flutter pub get
+      - name: CocoaPods
+        script: cd ios && pod install --repo-update
+      - name: İmzalama profillerini uygula
+        script: xcode-project use-profiles
+      - name: IPA derle
+        script: |
+          # Yapı numarası App Store'daki ve TestFlight'taki en yüksek numaradan
+          # bir fazla olmalı; sürüm adı (1.1.0) pubspec.yaml'dan gelir.
+          SON=$(app-store-connect get-latest-app-store-build-number "$APP_STORE_APP_ID" 2>/dev/null || echo 0)
+          TF=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID" 2>/dev/null || echo 0)
+          EN=$(( SON > TF ? SON : TF ))
+          PUB=$(grep '^version:' pubspec.yaml | sed 's/.*+//')
+          YENI=$(( EN >= PUB ? EN + 1 : PUB ))
+          echo "Yapı numarası: $YENI"
+          flutter build ipa --release --build-number=$YENI \
+            --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false

@@ -319,6 +319,7 @@ class _PostDetailScreenState extends State<PostDetailScreen>
     Navigator.push(context, MaterialPageRoute(
       builder: (_) => ImageDetailScreen(
         imageUrls: _post!.gosterilecekResimler!,
+        onizlemeUrls: _post!.kartResimleri,
         initialIndex: index,
       ),
     ));
@@ -554,7 +555,9 @@ class _PostDetailScreenState extends State<PostDetailScreen>
                 post.tamamlandi,
                 ImageSlider(
                   key: ValueKey(post.documentId ?? ''),
-                  imageUrls: post.gosterilecekResimler ?? [],
+                  // Akıştakiyle aynı hafif sürümler: önbellekten anında açılır.
+                  imageUrls: post.kartResimleri,
+                  yedekUrls: post.gosterilecekResimler ?? const [],
                   videoResimUrls: post.videoResim ?? [],
                   height: 340,
                   onImageTap: _openImageDetail,

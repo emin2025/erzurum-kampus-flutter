@@ -6,6 +6,9 @@
 //  2. Ders notları: sayaçlar, puanlar, alıcıya erişim, arama anahtarları ve
 //     silinen notun dosyaları burada yönetilir. Uygulama yalnızca niyetini
 //     yazar; kurallar bu alanlara istemcinin dokunmasına izin vermez.
+//  3. İlan fotoğrafları: akış kartı için hafif sürümler (kucuk_resim.js).
+//  4. E-posta doğrulama kodları: kayıt doğrulaması ve şifre yenileme
+//     (dogrulama_kodu.js). Kod e-postası erzurumkampus@gmail.com'dan gider.
 //
 //  Yayınlamak:  firebase deploy --only functions:bildirimler
 //  Kayıtlar:    firebase functions:log
@@ -14,9 +17,11 @@
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, AggregateField } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
+import { getAuth } from 'firebase-admin/auth';
 import { logger } from 'firebase-functions';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
+import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { defineSecret } from 'firebase-functions/params';
 
 import {
@@ -28,6 +33,8 @@ import {
   erisimIcerigi, talepGecisi, talepOzeti,
 } from './notlar.js';
 import { gonder } from './onesignal.js';
+import { kucukPlani, kucukUret, ayniHarita } from './kucuk_resim.js';
+import * as kodlar from './dogrulama_kodu.js';
 
 initializeApp();
 const db = getFirestore();
@@ -286,3 +293,240 @@ export const uyusmazlikDegisti = onDocumentWritten(
     await farkliysaGuncelle(saticiRef, satici.data(), uyusmazlikOzeti(kayitlar.docs.map((d) => d.data())));
   },
 );
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  İLAN FOTOĞRAFLARI
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ── Akış için hafif sürümler (bkz. kucuk_resim.js) ───────────────────────────
+// Fotoğraf küçültme tek seferde birkaç yüz MB bellek isteyebilir; yalnızca bu
+// fonksiyon daha büyük makinede ve tek tek çalışır.
+export const ilanKucukResimleri = onDocumentWritten(
+  { document: 'Posts/{ilanId}', memory: '1GiB', timeoutSeconds: 300, concurrency: 1, maxInstances: 5 },
+  async (olay) => {
+    const { ilanId } = olay.params;
+    const once = olay.data?.before.exists ? olay.data.before.data() : null;
+    const sonra = olay.data?.after.exists ? olay.data.after.data() : null;
+    const sahip = (sonra ?? once)?.userId;
+    if (!sahip) return;
+
+    const plan = kucukPlani(once, sonra, sahip);
+
+    if (!sonra) {
+      if (!plan.silinecek.length) return;
+      // Hesap silme arşivindeyse ilan geri gelebilir; küçükler de kalır.
+      if ((await db.doc(`silinenHesaplar/${sahip}`).get()).exists) return;
+      await kucukleriSil(ilanId, plan.silinecek);
+      return;
+    }
+
+    if (plan.degisti) {
+      const bucket = getStorage().bucket();
+      const yeni = { ...plan.kalan };
+      for (const { ad, yol } of plan.uret) {
+        try {
+          yeni[ad] = await kucukUret(bucket, yol);
+        } catch (e) {
+          // Uygulama küçüğü olmayan fotoğrafta aslını gösterir.
+          logger.warn('Küçük resim üretilemedi', { ilanId, yol, hata: String(e) });
+        }
+      }
+      const mevcut = sonra.kucukResimler ?? {};
+      if (!ayniHarita(yeni, typeof mevcut === 'object' ? mevcut : {})) {
+        try {
+          await olay.data.after.ref.update({ kucukResimler: yeni });
+        } catch (e) {
+          // Bu arada ilan silindiyse bir sonraki tetikleme temizler.
+          if (e.code !== 5) throw e;
+          return;
+        }
+      }
+      logger.info('Küçük resimler hazır', { ilanId, uretilen: plan.uret.length });
+    }
+    await kucukleriSil(ilanId, plan.silinecek);
+  },
+);
+
+async function kucukleriSil(ilanId, yollar) {
+  if (!yollar.length) return;
+  const bucket = getStorage().bucket();
+  await Promise.all(yollar.map((yol) => bucket.file(yol).delete({ ignoreNotFound: true })
+    .catch((e) => logger.warn('Küçük resim silinemedi', { ilanId, yol, hata: String(e) }))));
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  E-POSTA DOĞRULAMA KODLARI (bkz. dogrulama_kodu.js)
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// Gönderen adres erzurumkampus@gmail.com. Gmail "uygulama şifresi"
+// Secret Manager'da durur; bir kez şu komutla girilir:
+//   firebase functions:secrets:set GMAIL_UYGULAMA_SIFRESI
+
+const GMAIL_SIFRESI = defineSecret('GMAIL_UYGULAMA_SIFRESI');
+const GONDEREN = 'erzurumkampus@gmail.com';
+const DK_MS = 60 * 1000;
+
+let postaKanali = null;
+async function postaGonder({ kime, konu, metin, html }) {
+  if (process.env.FUNCTIONS_EMULATOR === 'true') {
+    // Emülatörde e-posta gitmez; uçtan uca deneme kodu konudan okur.
+    await db.doc(`emulatorPostalari/${kodlar.epostaAnahtari(kime)}`).set({ konu, zaman: Date.now() });
+    return;
+  }
+  if (!postaKanali) {
+    const { default: nodemailer } = await import('nodemailer');
+    postaKanali = nodemailer.createTransport({
+      service: 'gmail',
+      // Google uygulama şifresini boşluklu gösteriyor; kopyalanınca kalabilir.
+      auth: { user: GONDEREN, pass: GMAIL_SIFRESI.value().replace(/\s+/g, '') },
+    });
+  }
+  await postaKanali.sendMail({
+    from: `"Erzurum Kampüs" <${GONDEREN}>`,
+    to: kime,
+    subject: konu,
+    text: metin,
+    html,
+  });
+}
+
+function kodIstegi(veri, { kodGerekli = false } = {}) {
+  const amac = veri?.amac;
+  const eposta = kodlar.epostaSade(veri?.eposta);
+  const kod = String(veri?.kod ?? '');
+  if (!kodlar.AMACLAR.includes(amac) || !kodlar.epostaGecerli(eposta) ||
+      (kodGerekli && !/^\d{6}$/.test(kod))) {
+    throw new HttpsError('invalid-argument', 'Geçersiz istek.');
+  }
+  return { amac, eposta, kod, ref: db.doc(`dogrulamaKodlari/${kodlar.epostaAnahtari(eposta)}`) };
+}
+
+// ── Kod gönder ──────────────────────────────────────────────────────────────
+export const dogrulamaKoduGonder = onCall(
+  { secrets: [GMAIL_SIFRESI], maxInstances: 5 },
+  async (istek) => {
+    const { amac, eposta, ref } = kodIstegi(istek.data);
+    const simdi = Date.now();
+
+    const ipRef = db.doc(`kodIstekleri/${kodlar.ipAnahtari(istek.rawRequest?.ip)}`);
+    const ipTamam = await db.runTransaction(async (tx) => {
+      const r = kodlar.ipIzni((await tx.get(ipRef)).data(), simdi);
+      if (r.izin) tx.set(ipRef, { anlar: r.anlar });
+      return r.izin;
+    });
+    if (!ipTamam) throw new HttpsError('resource-exhausted', 'Çok fazla istek.', { bekle: 600 });
+
+    let kullanici = null;
+    try {
+      kullanici = await getAuth().getUserByEmail(eposta);
+    } catch (e) {
+      if (e.code !== 'auth/user-not-found') throw e;
+    }
+    // Kayıtlı olmayan adrese kod ekranı açılmasın: kullanıcı gelmeyecek bir
+    // kodu beklemez. (Kayıt ekranı da "bu e-posta kullanımda" diyerek aynı
+    // bilgiyi verir; adres yoklamayı yukarıdaki IP sınırı yavaşlatır.)
+    if (!kullanici) {
+      throw new HttpsError('failed-precondition', 'Bu e-postayla kayıtlı hesap yok.', { neden: 'hesapYok' });
+    }
+    // Kapatılmış ya da zaten doğrulanmış hesapta aynı cevap döner, e-posta gitmez.
+    const gonder = !kullanici.disabled &&
+      (amac === 'sifre' || !kullanici.emailVerified);
+
+    const kod = kodlar.kodUret();
+    const tuz = kodlar.yeniTuz();
+    const izin = await db.runTransaction(async (tx) => {
+      const eski = (await tx.get(ref)).data();
+      const iz = kodlar.gonderimIzni(eski, simdi);
+      if (!iz.izin) return iz;
+      tx.set(ref, {
+        amac,
+        tuz,
+        ozet: kodlar.kodOzeti(kod, tuz),
+        deneme: 0,
+        onaylandi: false,
+        sonKullanma: simdi + kodlar.GECERLILIK_DK * DK_MS,
+        gonderimler: [...kodlar.sonSaat(eski?.gonderimler, simdi), simdi],
+        uid: gonder ? kullanici.uid : null,
+      });
+      return iz;
+    });
+    if (!izin.izin) {
+      throw new HttpsError('resource-exhausted', 'Biraz bekle.', { bekle: izin.bekle });
+    }
+
+    if (gonder) {
+      try {
+        await postaGonder({ kime: eposta, ...kodlar.epostaIcerigi(kod, amac) });
+      } catch (e) {
+        logger.error('Kod e-postası gönderilemedi', { amac, hata: String(e) });
+        await ref.update({ ozet: FieldValue.delete() }).catch(() => {});
+        throw new HttpsError('unavailable', 'E-posta gönderilemedi.');
+      }
+    }
+    return { gonderildi: true, bekle: kodlar.BEKLEME_SN };
+  },
+);
+
+/** Kodu kayda göre değerlendirir; yanlışsa deneme sayısını artırır. */
+async function koduDegerlendir(ref, { kod, amac, sifreAdimi = false }) {
+  const simdi = Date.now();
+  return db.runTransaction(async (tx) => {
+    const kayit = (await tx.get(ref)).data();
+    const d = kodlar.kodDurumu(kayit, { kod, amac, simdi });
+    if (d.durum === 'yanlis') tx.update(ref, { deneme: FieldValue.increment(1) });
+    if (d.durum === 'dogru') {
+      if (sifreAdimi && !kayit.onaylandi) return { durum: 'yok' };
+      if (amac === 'sifre' && !sifreAdimi) {
+        // Kod doğru; yeni şifre adımı için 10 dakika daha geçerli.
+        tx.update(ref, { onaylandi: true, sonKullanma: simdi + kodlar.GECERLILIK_DK * DK_MS });
+      } else {
+        tx.delete(ref);
+      }
+    }
+    return { ...d, uid: kayit?.uid ?? null };
+  });
+}
+
+function kodHatasi(durum) {
+  switch (durum) {
+    case 'sure': return new HttpsError('deadline-exceeded', 'Kodun süresi doldu.');
+    case 'kilit': return new HttpsError('resource-exhausted', 'Çok fazla yanlış deneme.');
+    default: return new HttpsError('not-found', 'Bekleyen kod yok.');
+  }
+}
+
+// ── Kodu kontrol et ─────────────────────────────────────────────────────────
+export const dogrulamaKoduKontrol = onCall({ maxInstances: 5 }, async (istek) => {
+  const { amac, kod, ref } = kodIstegi(istek.data, { kodGerekli: true });
+  const sonuc = await koduDegerlendir(ref, { kod, amac });
+  if (sonuc.durum === 'yanlis') return { dogru: false, kalan: sonuc.kalan };
+  if (sonuc.durum !== 'dogru') throw kodHatasi(sonuc.durum);
+
+  // Hesap yokken kod hiç gönderilmez; buraya yalnızca gerçek hesap gelir.
+  if (amac === 'dogrulama' && sonuc.uid) {
+    await getAuth().updateUser(sonuc.uid, { emailVerified: true });
+    await db.doc(`users/${sonuc.uid}`).update({ isEmailVerified: true }).catch(() => {});
+    logger.info('E-posta kodla doğrulandı', { uid: sonuc.uid });
+  }
+  return { dogru: true };
+});
+
+// ── Şifre yenile (kod doğrulandıktan sonra) ─────────────────────────────────
+export const sifreyiYenile = onCall({ maxInstances: 5 }, async (istek) => {
+  const { kod, ref } = kodIstegi({ ...istek.data, amac: 'sifre' }, { kodGerekli: true });
+  const yeniSifre = istek.data?.yeniSifre;
+  if (typeof yeniSifre !== 'string' || yeniSifre.length < kodlar.EN_KISA_SIFRE ||
+      yeniSifre.length > 128) {
+    throw new HttpsError('invalid-argument', `Şifre en az ${kodlar.EN_KISA_SIFRE} karakter olmalı.`);
+  }
+  const sonuc = await koduDegerlendir(ref, { kod, amac: 'sifre', sifreAdimi: true });
+  if (sonuc.durum === 'yanlis') throw new HttpsError('permission-denied', 'Kod doğru değil.');
+  if (sonuc.durum !== 'dogru' || !sonuc.uid) throw kodHatasi(sonuc.durum);
+
+  // Kodu alabilmek e-postanın sahibi olmayı gösterir: adres de doğrulanmış olur.
+  await getAuth().updateUser(sonuc.uid, { password: yeniSifre, emailVerified: true });
+  // Eski şifreyle açık kalmış oturumlar kapansın.
+  await getAuth().revokeRefreshTokens(sonuc.uid);
+  logger.info('Şifre kodla yenilendi', { uid: sonuc.uid });
+  return { tamam: true };
+});

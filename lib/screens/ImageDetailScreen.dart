@@ -9,10 +9,15 @@ class ImageDetailScreen extends StatefulWidget {
   const ImageDetailScreen({
     super.key,
     required this.imageUrls,
+    this.onizlemeUrls = const [],
     this.initialIndex = 0,
   });
 
   final List<String> imageUrls;
+
+  /// Aynı sırada hafif sürümler: asıl fotoğraf inerken bunlar gösterilir
+  /// (akışta zaten indirildikleri için anında açılır).
+  final List<String> onizlemeUrls;
   final int initialIndex;
 
   @override
@@ -67,7 +72,10 @@ class _ImageDetailScreenState extends State<ImageDetailScreen> {
         itemBuilder: (context, index) {
           final url = widget.imageUrls[index];
           // Her bir resim için kendi zoom mantığını yöneten alt widget'ı çağırıyoruz
-          return _ZoomableImage(url: url);
+          final onizleme = index < widget.onizlemeUrls.length
+              ? widget.onizlemeUrls[index]
+              : null;
+          return _ZoomableImage(url: url, onizleme: onizleme);
         },
       ),
     );
@@ -77,7 +85,8 @@ class _ImageDetailScreenState extends State<ImageDetailScreen> {
 // ── Çift Tıklama ve Animasyonlu Zoom Mantığı ──
 class _ZoomableImage extends StatefulWidget {
   final String url;
-  const _ZoomableImage({required this.url});
+  final String? onizleme;
+  const _ZoomableImage({required this.url, this.onizleme});
 
   @override
   State<_ZoomableImage> createState() => _ZoomableImageState();
@@ -137,6 +146,40 @@ class _ZoomableImageState extends State<_ZoomableImage> with SingleTickerProvide
     _animationController.forward(from: 0);
   }
 
+  /// Asıl fotoğraf inerken: hafif sürüm (varsa) ve üstünde küçük bir gösterge.
+  Widget _onizleme() {
+    const gosterge = Center(
+      child: CircularProgressIndicator(color: Colors.white54),
+    );
+    final onizleme = widget.onizleme;
+    if (onizleme == null || onizleme == widget.url || !onizleme.startsWith('http')) {
+      return gosterge;
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        CachedNetworkImage(
+          imageUrl: onizleme,
+          fit: BoxFit.contain,
+          memCacheWidth: 800,
+          fadeInDuration: Duration.zero,
+          placeholder: (_, _) => const SizedBox.shrink(),
+          errorWidget: (_, _, _) => const SizedBox.shrink(),
+        ),
+        const Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: 48),
+            child: SizedBox.square(
+              dimension: 22,
+              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
@@ -152,10 +195,13 @@ class _ZoomableImageState extends State<_ZoomableImage> with SingleTickerProvide
               ? CachedNetworkImage(
                   imageUrl   : widget.url,
                   fit        : BoxFit.contain,
-                  placeholder: (_, __) => const Center(
-                    child: CircularProgressIndicator(color: Colors.white54),
-                  ),
-                  errorWidget: (_, __, ___) => const Icon(
+                  // Telefon fotoğrafları 50 megapiksele kadar çıkabiliyor;
+                  // tam çözülse yüzlerce MB bellek ister. 4 kat yakınlaştırmaya
+                  // yetecek genişlikte çözülür.
+                  memCacheWidth: 2048,
+                  fadeInDuration: const Duration(milliseconds: 150),
+                  placeholder: (_, _) => _onizleme(),
+                  errorWidget: (_, _, _) => const Icon(
                     Icons.broken_image_outlined,
                     color: Colors.white30,
                     size : 64,

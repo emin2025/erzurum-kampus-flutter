@@ -15,6 +15,7 @@ import 'package:erzurum_kampus/screens/PostUploadService.dart';
 import 'package:erzurum_kampus/services/hassas_gorsel_gizleyici.dart';
 import 'package:erzurum_kampus/services/kayip_esya_service.dart';
 import 'package:erzurum_kampus/services/legal_service.dart';
+import 'package:erzurum_kampus/services/reklam_sdk.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -203,7 +204,8 @@ class _NewPostScreenState extends State<NewPostScreen>
 
   // ── Medya ─────────────────────────────────────────────────────────────────
   final List<_MedyaOgesi> _medya = [];
-  final PageController _mediaPager = PageController();
+  // keepPage: false — form kaydırmasının PageStorage kaydını sayfa sanmasın.
+  final PageController _mediaPager = PageController(keepPage: false);
 
   // ── Seçimler ──────────────────────────────────────────────────────────────
   PostTypeEnum _postType         = PostTypeEnum.ikinciEl;
@@ -366,8 +368,10 @@ class _NewPostScreenState extends State<NewPostScreen>
 
   // ── Reklam ────────────────────────────────────────────────────────────────
 
-  void _loadInterstitialAd() {
-    InterstitialAd.load(
+  Future<void> _loadInterstitialAd() async {
+    await ReklamSdk.hazir();
+    if (!mounted) return;
+    await InterstitialAd.load(
       adUnitId: _adUnitId,
       request: AdConsentService.instance.buildRequest(),
       adLoadCallback: InterstitialAdLoadCallback(

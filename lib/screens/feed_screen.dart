@@ -8,10 +8,13 @@ import 'package:erzurum_kampus/screens/NewPostScreenState.dart';
 import 'package:erzurum_kampus/screens/Post.dart';
 import 'package:erzurum_kampus/screens/PostCard.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
-import 'package:erzurum_kampus/screens/login_screen.dart';
+import 'package:erzurum_kampus/giris/ekranlar/giris_ekrani.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/notlar_ekrani.dart';
 import 'package:erzurum_kampus/screens/options_side_menu.dart';
 import 'package:erzurum_kampus/services/ilan_akisi.dart';
+import 'package:erzurum_kampus/screens/NotificationService.dart';
+import 'package:erzurum_kampus/services/legal_service.dart';
+import 'package:erzurum_kampus/services/profil_fotografi.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:erzurum_kampus/widgets/ad_banner_widget.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
@@ -97,11 +100,21 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   Future<void> _bildirimIzniKontrol() async {
-    await Future.delayed(const Duration(seconds: 5));
+    await Future.delayed(const Duration(milliseconds: 2500));
+    // Reklam tercihi penceresi açıksa ya da birazdan açılacaksa onun
+    // kapanmasını bekle: iki pencere üst üste binmesin.
+    for (var i = 0; i < 40 && mounted && !AdConsentService.instance.hasAsked; i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
     if (!mounted) return;
 
-    final izinVar = OneSignal.Notifications.permission;
-    if (izinVar) return;
+    if (OneSignal.Notifications.permission) return;
+    // İlk kez: sistem penceresi (eskiden uygulama açılmadan önce soruluyordu).
+    if (await OneSignal.Notifications.canRequest()) {
+      await NotificationService.instance.izinIste();
+      return;
+    }
+    if (!mounted) return;
 
     final prefs = await SharedPreferences.getInstance();
     final sonGosterim = prefs.getInt('bildirim_banner_son') ?? 0;
@@ -302,9 +315,9 @@ class _FeedScreenState extends State<FeedScreen> {
     if (_userId.isEmpty) return;
     try {
       final doc = await _db.collection('users').doc(_userId).get();
-      if (doc.exists && mounted) {
-        setState(() => _profileImageUrl = doc.data()?['profilResmiUrl']);
-      }
+      if (!doc.exists) return;
+      final url = await ProfilFotografi.coz(_userId, doc.data());
+      if (mounted) setState(() => _profileImageUrl = url);
     } catch (e) {
       debugPrint('Profil fotoğrafı okunamadı: $e');
     }
@@ -390,7 +403,7 @@ class _FeedScreenState extends State<FeedScreen> {
     // Sonra doğrudan Giriş/Kayıt sayfasına yönlendiriyoruz
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const LoginScreen()), // Kendi giriş sayfanın adını buraya yaz
+      MaterialPageRoute(builder: (context) => const GirisEkrani()),
     );
   }
 

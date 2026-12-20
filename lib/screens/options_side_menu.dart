@@ -5,8 +5,8 @@ import 'package:erzurum_kampus/notlar/ekranlar/notlar_ekrani.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/notlarim_ekrani.dart';
 import 'package:erzurum_kampus/screens/ProfilDuzenle.dart';
 import 'package:erzurum_kampus/screens/Sifre_Degisme_Ekrani.dart';
-import 'package:erzurum_kampus/screens/login_screen.dart';
-import 'package:erzurum_kampus/screens/register_screen.dart';
+import 'package:erzurum_kampus/giris/ekranlar/giris_ekrani.dart';
+import 'package:erzurum_kampus/giris/sozlesme.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -14,6 +14,7 @@ import 'package:onesignal_flutter/onesignal_flutter.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/legal_service.dart';
+import '../services/profil_fotografi.dart';
 import '../services/theme_service.dart';
 import '../theme/app_colors.dart';
 
@@ -101,7 +102,7 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
         final ad = data?['ad'] as String?;
         final soyad = data?['soyad'] as String?;
         final email = data?['email'] as String?;
-        final profilResmiUrl = data?['profilResmiUrl'] as String?;
+        final profilResmiUrl = ProfilFotografi.belgeden(data);
 
         setState(() {
           if (ad != null && soyad != null) {
@@ -114,6 +115,10 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
           _profileImageUrl = profilResmiUrl;
           _isLoading = false;
         });
+        if (profilResmiUrl == null) {
+          final depo = await ProfilFotografi.depodan(_currentUser!.uid);
+          if (depo != null && mounted) setState(() => _profileImageUrl = depo);
+        }
       } else {
         if (mounted) setState(() => _isLoading = false);
       }
@@ -165,7 +170,7 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
 
       Navigator.pushAndRemoveUntil(
         context,
-        MaterialPageRoute(builder: (context) => const LoginScreen()),
+        MaterialPageRoute(builder: (context) => const GirisEkrani()),
         (Route<dynamic> route) => false, 
       );
     }
@@ -210,12 +215,13 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
                             CircleAvatar(
                               radius: 36,
                               backgroundColor: AppColors.accentSoft,
-                              backgroundImage: _profileImageUrl != null
-                                  ? NetworkImage(_profileImageUrl!)
+                              foregroundImage: _profileImageUrl != null
+                                  ? CachedNetworkImageProvider(_profileImageUrl!,
+                                      maxWidth: 216, maxHeight: 216)
                                   : null,
-                              child: _profileImageUrl == null
-                                  ? const Icon(Icons.person_rounded, size: 40, color: AppColors.accent)
-                                  : null,
+                              onForegroundImageError:
+                                  _profileImageUrl != null ? (_, _) {} : null,
+                              child: const Icon(Icons.person_rounded, size: 40, color: AppColors.accent),
                             ),
                             const SizedBox(height: 12),
                             Text(_userName,
@@ -361,7 +367,7 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
                         textSecondary: textSecondary,
                         onTap: () {
                           Navigator.pop(context);
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => const RegisterScreen()));
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => const GirisEkrani(mod: GirisModu.kayit)));
                         },
                       ),
 
@@ -452,7 +458,7 @@ class _OptionsMenuContentState extends State<_OptionsMenuContent> {
                         textSecondary: textSecondary,
                         onTap: () {
                           Navigator.pop(context);
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => const GirisEkrani()));
                         },
                       ),
                   ],
@@ -1110,7 +1116,7 @@ class _EngelliKullaniciKartiState extends State<_EngelliKullaniciKarti> {
           final a = data?['ad'] as String? ?? '';
           final s = data?['soyad'] as String? ?? '';
           ad = '$a $s'.trim().isEmpty ? 'Kullanıcı' : '$a $s'.trim();
-          profilResmi = data?['profilResmiUrl'] as String?;
+          profilResmi = ProfilFotografi.belgeden(data);
         }
 
         return Container(
@@ -1125,13 +1131,13 @@ class _EngelliKullaniciKartiState extends State<_EngelliKullaniciKarti> {
             leading: CircleAvatar(
               radius: 24,
               backgroundColor: AppColors.accentSoft,
-              backgroundImage: (profilResmi != null && profilResmi.isNotEmpty)
-                  ? CachedNetworkImageProvider(profilResmi)
+              foregroundImage: profilResmi != null
+                  ? CachedNetworkImageProvider(profilResmi,
+                      maxWidth: 144, maxHeight: 144)
                   : null,
-              child: (profilResmi == null || profilResmi.isEmpty)
-                  ? const Icon(Icons.person_rounded,
-                      size: 26, color: AppColors.accent)
-                  : null,
+              onForegroundImageError: profilResmi != null ? (_, _) {} : null,
+              child: const Icon(Icons.person_rounded,
+                  size: 26, color: AppColors.accent),
             ),
             title: Text(
               ad,

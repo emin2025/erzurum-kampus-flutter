@@ -1,4 +1,5 @@
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:erzurum_kampus/screens/NewPostScreenState.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 // Kendi yollarını kontrol et
+import '../services/profil_fotografi.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ad_banner_widget.dart';
 import '../widgets/kullanici_sikayeti.dart';
@@ -43,6 +45,7 @@ class _ProfileScreenState extends State<ProfileScreen>
   final String? _currentUserId = FirebaseAuth.instance.currentUser?.uid;
 
   Map<String, dynamic>? _userData;
+  String? _fotoUrl; // ProfilFotografi kuralıyla bulunan adres
   bool _isLoadingUser = true;
   int _activeTab = 0; // 0=gönderilerim, 1=favorilerim, 2=notlarım
 
@@ -70,11 +73,18 @@ class _ProfileScreenState extends State<ProfileScreen>
     try {
       final doc = await _db.collection('users').doc(widget.userId).get();
       if (doc.exists && mounted) {
+        final veri = doc.data();
         setState(() {
-          _userData    = doc.data();
+          _userData      = veri;
+          _fotoUrl       = ProfilFotografi.belgeden(veri);
           _isLoadingUser = false;
         });
         _fadeCtrl.forward();
+        // Adresi belgeye yazılmamış eski hesaplar: fotoğraf Storage'da olabilir.
+        if (_fotoUrl == null) {
+          final depo = await ProfilFotografi.depodan(widget.userId);
+          if (depo != null && mounted) setState(() => _fotoUrl = depo);
+        }
       } else {
         if (mounted) setState(() => _isLoadingUser = false);
       }
@@ -182,7 +192,7 @@ class _ProfileScreenState extends State<ProfileScreen>
     final soyad   = _userData?['soyad'] as String? ?? '';
     final fullName = ad.isNotEmpty ? '$ad $soyad'.trim() : 'Bilinmeyen Kullanıcı';
 
-    final profileImageUrl = _userData?['profilResmiUrl'] as String?;
+    final profileImageUrl = _fotoUrl;
     final bio             = (_userData?['bio']    as String? ?? '').trim();
     final bolum           = (_userData?['bolum']  as String? ?? '').trim();
     final telefon         = (_userData?['telefon'] as String? ?? '').trim();
@@ -296,17 +306,21 @@ class _ProfileScreenState extends State<ProfileScreen>
                                   ),
                                 ],
                               ),
+                              // Simge her zaman altta durur: fotoğraf yüklenirken
+                              // ya da yüklenemezse boş daire görünmez.
                               child: CircleAvatar(
                                 radius         : 54,
                                 backgroundColor: context.kcSurf2,
-                                backgroundImage: profileImageUrl != null
-                                    ? NetworkImage(profileImageUrl)
+                                foregroundImage: profileImageUrl != null
+                                    ? CachedNetworkImageProvider(profileImageUrl,
+                                        maxWidth: 324, maxHeight: 324)
                                     : null,
-                                child: profileImageUrl == null
-                                    ? const Icon(Icons.person_rounded,
-                                        size : 50,
-                                        color: AppColors.accent)
+                                onForegroundImageError: profileImageUrl != null
+                                    ? (_, _) {}
                                     : null,
+                                child: const Icon(Icons.person_rounded,
+                                    size : 50,
+                                    color: AppColors.accent),
                               ),
                             ),
                           ),

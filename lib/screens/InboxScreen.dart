@@ -3,7 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
+import '../services/profil_fotografi.dart';
 import 'package:intl/intl.dart';
 
 import 'ChatScreen.dart';
@@ -193,18 +193,12 @@ class _InboxTileState extends State<_InboxTile> {
       final d   = doc.data() ?? const <String, dynamic>{};
       final ham = '${_dolu(d['ad']) ?? ''} ${_dolu(d['soyad']) ?? ''}'.trim();
       final ad  = Turkce.isimFormatla(ham.isNotEmpty ? ham : (_dolu(d['tamAd']) ?? ''));
-      var foto  = _dolu(d['profilResmiUrl']) ?? _dolu(d['photoUrl']) ?? eski?.foto;
+      var foto  = ProfilFotografi.belgeden(d) ?? eski?.foto;
       _guncelle(otherId, _Kisi(ad.isNotEmpty ? ad : 'Kullanıcı', foto));
 
       // Fotoğraf adresi belgeye yazılmamış eski hesaplar: tek seferlik arama.
       if (foto == null && !(eski?.depodaArandi ?? false)) {
-        try {
-          foto = await FirebaseStorage.instance
-              .ref('profil_images/${otherId}_.jpg')
-              .getDownloadURL();
-        } catch (_) {
-          // Fotoğrafı yok; varsayılan avatar kalır.
-        }
+        foto = await ProfilFotografi.depodan(otherId); // yoksa varsayılan avatar
         _guncelle(otherId, _Kisi(_name, foto, depodaArandi: true));
       }
     } catch (e) {

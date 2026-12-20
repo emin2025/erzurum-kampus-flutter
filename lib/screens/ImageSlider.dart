@@ -16,6 +16,7 @@ class ImageSlider extends StatefulWidget {
   const ImageSlider({
     super.key,
     required this.imageUrls,
+    this.yedekUrls = const [],
     this.videoResimUrls = const [],
     this.isFullscreen = false,
     this.onImageTap,
@@ -24,6 +25,10 @@ class ImageSlider extends StatefulWidget {
   });
 
   final List<String> imageUrls;
+
+  /// [imageUrls] ile aynı sırada asıl fotoğraflar: hafif sürüm açılamazsa
+  /// (silinmiş, bozuk) kart boş kalmasın diye bunlara düşülür.
+  final List<String> yedekUrls;
   final List<String> videoResimUrls;
   final bool isFullscreen;
   final void Function(int index)? onImageTap;
@@ -35,7 +40,10 @@ class ImageSlider extends StatefulWidget {
 }
 
 class _ImageSliderState extends State<ImageSlider> {
-  final PageController _controller = PageController();
+  // keepPage: false — akış listesi kaydırma konumunu PageStorage'a yazıyor;
+  // kart kaydırıcısı da aynı kaydı okursa o sayıyı sayfa numarası sanıp son
+  // fotoğraftan açılıyordu. Kart her kurulduğunda ilk fotoğraftan başlar.
+  final PageController _controller = PageController(keepPage: false);
   int _currentPage = 0;
 
   List<String> get _allItems => [
@@ -84,6 +92,9 @@ class _ImageSliderState extends State<ImageSlider> {
                     // Resim
                     _NetworkImage(
                       url: items[i],
+                      yedek: !isVideo && i < widget.yedekUrls.length
+                          ? widget.yedekUrls[i]
+                          : null,
                       fit: widget.isFullscreen ? BoxFit.contain : BoxFit.cover,
                     ),
                     // Video play overlay
@@ -133,23 +144,25 @@ class _ImageSliderState extends State<ImageSlider> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _NetworkImage extends StatelessWidget {
-  const _NetworkImage({required this.url, this.fit = BoxFit.cover});
+  const _NetworkImage({required this.url, this.yedek, this.fit = BoxFit.cover});
   final String url;
+  final String? yedek;
   final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
-    if (url.startsWith('http')) {
-      return CachedNetworkImage(
-        imageUrl      : url,
-        fit           : fit,
-        memCacheWidth : 800, // feed kartı için ~400 mantıksal px × 2× retina; decode ~15× hızlanır
-        fadeInDuration: const Duration(milliseconds: 250),
-        placeholder   : (_, __) => const _ImagePlaceholder(),
-        errorWidget   : (_, __, ___) => const _ImageError(),
-      );
-    }
-    return const _ImagePlaceholder();
+    if (!url.startsWith('http')) return const _ImagePlaceholder();
+    final yedekVar = yedek != null && yedek != url && yedek!.startsWith('http');
+    return CachedNetworkImage(
+      imageUrl      : url,
+      fit           : fit,
+      memCacheWidth : 800, // feed kartı için ~400 mantıksal px × 2× retina; decode ~15× hızlanır
+      fadeInDuration: const Duration(milliseconds: 250),
+      placeholder   : (_, _) => const _ImagePlaceholder(),
+      errorWidget   : (_, _, _) => yedekVar
+          ? _NetworkImage(url: yedek!, fit: fit)
+          : const _ImageError(),
+    );
   }
 }
 

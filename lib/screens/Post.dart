@@ -26,6 +26,24 @@ class Post {
   double? konumLat;
   double? konumLng;
 
+  /// Sunucunun akış için ürettiği hafif sürümler: asıl dosya adı → bağlantı
+  /// (functions/kucuk_resim.js). Eski ilanlarda ya da üretim sürerken boş.
+  Map<String, String> kucukResimler = const {};
+
+  /// Kart ve detay için fotoğraflar: her birinin hafif sürümü, yoksa kendisi.
+  /// Tam ekran görüntüleyici asıllarını ([gosterilecekResimler]) kullanır.
+  List<String> get kartResimleri => [
+        for (final url in gosterilecekResimler ?? const <String>[])
+          kucukResimler[dosyaAdi(url)] ?? url,
+      ];
+
+  /// İndirme bağlantısındaki dosya adı
+  /// (`…/o/post_images%2Fa%2Fx_0.jpg?…` → `x_0.jpg`).
+  static String dosyaAdi(String url) {
+    final yol = Uri.tryParse(url)?.pathSegments.lastOrNull ?? '';
+    return yol.substring(yol.lastIndexOf('/') + 1);
+  }
+
   /// Kayıp eşya yönü: 'buldum' | 'kaybettim' | null (eski ilan). Bkz. KayipTuru.
   String? kayipTuru;
 
@@ -134,6 +152,15 @@ class Post {
       post.konumLng        = (data['konumLng'] as num?)?.toDouble();
       post.kayipTuru       = _str(data, 'kayipTuru');
       post.durum           = _str(data, 'durum') ?? 'aktif';
+      post.kucukResimler   = switch (data['kucukResimler']) {
+        final Map<dynamic, dynamic> m => {
+            for (final e in m.entries)
+              if (e.key is String && e.value is String &&
+                  (e.value as String).startsWith('http'))
+                e.key as String: e.value as String,
+          },
+        _ => const {},
+      };
       post.tamamlanmaTarihi = switch (data['tamamlanmaTarihi']) {
         final Timestamp t => t.toDate(),
         _ => null,

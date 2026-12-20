@@ -35,7 +35,8 @@ class VideoPager extends StatefulWidget {
 }
 
 class VideoPagerState extends State<VideoPager> {
-  final PageController _pageController = PageController();
+  // Akış kartının içinde: listenin kaydırma kaydını okumasın (bkz. ImageSlider).
+  final PageController _pageController = PageController(keepPage: false);
   int _currentPage = 0;
 
   // Java'daki List<ExoPlayer> players karşılığı

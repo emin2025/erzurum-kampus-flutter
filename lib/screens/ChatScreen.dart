@@ -15,6 +15,7 @@ import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:erzurum_kampus/core/yonetici.dart';
+import 'package:erzurum_kampus/services/profil_fotografi.dart';
 import 'package:erzurum_kampus/services/sohbet_mesajlari.dart';
 import 'package:erzurum_kampus/services/sohbet_temizleyici.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
@@ -409,7 +410,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       }
       final d   = s.data() ?? const <String, dynamic>{};
       final ad  = '${_dolu(d['ad']) ?? ''} ${_dolu(d['soyad']) ?? ''}'.trim();
-      final url = _dolu(d['profilResmiUrl']) ?? _dolu(d['photoUrl']) ?? _depoProfilUrl;
+      final url = ProfilFotografi.belgeden(d) ?? _depoProfilUrl;
       _isOnline.value = d['isOnline'] as bool? ?? false;
 
       final yeniAd = ad.isNotEmpty ? ad : (_dolu(d['tamAd']) ?? '');
@@ -429,16 +430,10 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
 
   /// Fotoğraf adresi belgeye yazılmamış eski hesaplar için tek seferlik arama.
   Future<void> _profilFotosunuDepodaAra() async {
-    try {
-      final url = await FirebaseStorage.instance
-          .ref('profil_images/${widget.hedefUserId}_.jpg')
-          .getDownloadURL();
-      if (!mounted) return;
-      _depoProfilUrl = url;
-      setState(() => _hedefProfilUrl ??= url);
-    } catch (_) {
-      // Fotoğrafı yok; varsayılan avatar kalır.
-    }
+    final url = await ProfilFotografi.depodan(widget.hedefUserId);
+    if (url == null || !mounted) return; // fotoğrafı yok; varsayılan avatar kalır
+    _depoProfilUrl = url;
+    setState(() => _hedefProfilUrl ??= url);
   }
 
   Future<void> _loadCurrentUserName() async {

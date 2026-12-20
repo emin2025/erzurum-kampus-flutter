@@ -7,8 +7,10 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
 import 'package:erzurum_kampus/core/turkce.dart';
+import 'package:erzurum_kampus/giris/giris_servisi.dart';
 import 'package:erzurum_kampus/services/hesap_silme_service.dart';
 import 'package:erzurum_kampus/services/kullanici_profil_senkron.dart';
+import 'package:erzurum_kampus/services/profil_fotografi.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
@@ -17,7 +19,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import '../theme/app_colors.dart';
-import 'login_screen.dart';
+import '../giris/ekranlar/giris_ekrani.dart';
 
 class ProfilDuzenle extends StatefulWidget {
   const ProfilDuzenle({super.key});
@@ -89,9 +91,15 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
           _telefonController.text = data['telefon'] ?? '';
           _bolumController.text = data['bolum'] ?? '';
           _bioController.text = data['bio'] ?? '';
-          _mevcutProfilUrl = data['profilResmiUrl'];
+          _mevcutProfilUrl = ProfilFotografi.belgeden(data);
           _isLoading = false;
         });
+        if (_mevcutProfilUrl == null) {
+          final depo = await ProfilFotografi.depodan(_currentUser!.uid);
+          if (depo != null && mounted && _mevcutProfilUrl == null) {
+            setState(() => _mevcutProfilUrl = depo);
+          }
+        }
         _animController.forward(); // Veriler gelince animasyonla göster
       }
     } catch (e) {
@@ -173,6 +181,7 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
         final ref = _storage.ref().child('profil_images/${_currentUser!.uid}_.jpg');
         await ref.putFile(_secilenResim!);
         yeniResimUrl = await ref.getDownloadURL();
+        ProfilFotografi.unut(_currentUser!.uid);
       }
 
       // 2. Firestore'u güncelle
@@ -309,7 +318,7 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
           password: password,
         );
       } else if (providers.contains('google.com')) {
-        await GoogleSignIn.instance.initialize();
+        await GirisServisi.googleHazirla();
         // Vazgeçilirse authenticate() hata fırlatır; aşağıda sessizce yakalanır.
         final googleUser = await GoogleSignIn.instance.authenticate();
         if (!mounted) return;
@@ -385,7 +394,7 @@ class _ProfilDuzenleState extends State<ProfilDuzenle> with SingleTickerProvider
       if (!mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
-        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        MaterialPageRoute(builder: (_) => const GirisEkrani()),
         (route) => false,
       );
       KampusToast.basari(

@@ -157,6 +157,7 @@ class _PostCardState extends State<PostCard>
     final v = await _cache.videoVarMi(
       postId: _post.documentId!,
       videoResimFromPost: _post.videoResim,
+      videolarFromPost: _post.videolar,
     );
     if (mounted) setState(() => _hasVideo = v);
   }
@@ -273,6 +274,7 @@ class _PostCardState extends State<PostCard>
     if (_post.gosterilecekResimler?.isEmpty ?? true) return;
     Navigator.push(context, MaterialPageRoute(builder: (_) => ImageDetailScreen(
       imageUrls: _post.gosterilecekResimler!,
+      onizlemeUrls: _post.kartResimleri,
       initialIndex: index,
     )));
   }
@@ -503,7 +505,9 @@ class _PostCardState extends State<PostCard>
                 )
               : ImageSlider(
                   key: ValueKey(_post.documentId ?? ''),
-                  imageUrls: _post.gosterilecekResimler ?? [],
+                  // Akışta hafif sürümler (~60 KB); asılları 1–10 MB.
+                  imageUrls: _post.kartResimleri,
+                  yedekUrls: _post.gosterilecekResimler ?? const [],
                   videoResimUrls: _post.videoResim ?? [],
                   height: 360,
                   onImageTap: _goImageDetail,

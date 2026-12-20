@@ -239,7 +239,9 @@ class HesapSilmeService {
     final kayitlar = <_Kayit>[
       for (final d in ilanlar)
         _Kayit(d.reference, 'ilan', d.data(),
-            medya: _urller(d.data(), const ['resimler', 'videolar', 'video_resim']),
+            // kucukResimler: sunucunun akış için ürettiği hafif sürümler.
+            medya: _urller(d.data(),
+                const ['resimler', 'videolar', 'video_resim', 'kucukResimler']),
             zorunlu: true),
       for (final d in notlar)
         _Kayit(d.reference, 'not', d.data(),
@@ -486,6 +488,7 @@ class HesapSilmeService {
           ...switch (veri[alan]) {
             final String url when url.startsWith('http') => [url],
             final List<dynamic> liste => _liste(liste),
+            final Map<dynamic, dynamic> harita => _liste(harita.values.toList()),
             _ => const <String>[],
           },
       }.toList();

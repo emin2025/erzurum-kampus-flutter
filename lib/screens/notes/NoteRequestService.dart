@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:uuid/uuid.dart';
+import 'package:erzurum_kampus/services/profil_fotografi.dart';
 
 import 'NoteRequestModel.dart';
 
@@ -36,7 +37,7 @@ class NoteRequestService {
         '${userData['ad'] ?? ''} ${userData['soyad'] ?? ''}'.trim().isEmpty
             ? 'Kullanıcı'
             : '${userData['ad'] ?? ''} ${userData['soyad'] ?? ''}'.trim();
-    final userPhotoUrl = userData['profilResmiUrl'] as String? ?? '';
+    final userPhotoUrl = ProfilFotografi.belgeden(userData) ?? '';
 
     final talepId = const Uuid().v4();
     final dersAdi = form['dersAdi'] as String? ?? '';
