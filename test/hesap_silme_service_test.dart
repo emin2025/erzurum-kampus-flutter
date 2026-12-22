@@ -21,7 +21,9 @@ const _kullaniciDosyalari = [
   'notes/u1/n1/not.pdf',
   'notes/u1/n1/kapak.jpg',
   'notes/u1/n1/preview_0.jpg',
+  'notes/u1/n1/resim_0.jpg',
   'notes/u1/n2/not.pdf',
+  'notes/u1/n2/kilitli/resim_1.jpg',
   'profil_images/u1_.jpg',
 ];
 const _baskasininDosyasi = 'post_images/u2_b/1.jpg';
@@ -46,13 +48,15 @@ void main() {
     await db.collection('users').doc(_uid).set({
       'ad': 'Ayşe',
       'soyad': 'Kaya',
-      'email': 'ayse@ornek.com',
-      'telefon': '05551112233',
       'pushToken': 'gizli-token',
       'isOnline': true,
       'profilResmiUrl': _url('profil_images/u1_.jpg'),
     });
     final kullanici = db.collection('users').doc(_uid);
+    await kullanici.collection('ozel').doc('iletisim').set({
+      'email': 'ayse@ornek.com',
+      'telefon': '05551112233',
+    });
     await kullanici.collection('favorites').doc('p2').set({'ts': 1});
     await kullanici.collection('inbox').doc('u2').set({'otherUserId': 'u2'});
     await kullanici
@@ -78,6 +82,7 @@ void main() {
       'dosyaUrl': _url('notes/u1/n1/not.pdf'),
       'kapakResmiUrl': _url('notes/u1/n1/kapak.jpg'),
       'previewResimler': [_url('notes/u1/n1/preview_0.jpg')],
+      'resimler': [_url('notes/u1/n1/resim_0.jpg')],
     });
     await db.collection('notes').doc('n2').set({
       'userId': _uid,
@@ -88,7 +93,10 @@ void main() {
         .doc('n2')
         .collection('private')
         .doc('dosya')
-        .set({'url': _url('notes/u1/n2/not.pdf')});
+        .set({
+      'url': _url('notes/u1/n2/not.pdf'),
+      'resimler': [_url('notes/u1/n2/kilitli/resim_1.jpg')],
+    });
     await db.collection('noteRequests').doc('r1').set({'userId': _uid});
 
     await db
@@ -143,6 +151,7 @@ void main() {
       expect(await belgeVar('notes/n2/private/dosya'), isFalse);
       expect(await belgeVar('noteRequests/r1'), isFalse);
       expect(await belgeVar('users/u1'), isFalse);
+      expect(await belgeVar('users/u1/ozel/iletisim'), isFalse);
       expect(await belgeVar('users/u1/favorites/p2'), isFalse);
       expect(await belgeVar('users/u1/inbox/u2'), isFalse);
       expect(await belgeVar('users/u1/notePdfs/n2'), isFalse);
@@ -163,13 +172,13 @@ void main() {
       expect(veri['talepTarihi'], isA<Timestamp>());
       expect(veri['saklamaGunu'], 30);
       final profil = veri['profil'] as Map<String, dynamic>;
-      expect(profil['telefon'], '05551112233');
       expect(profil.containsKey('pushToken'), isFalse);
       expect(profil.containsKey('isOnline'), isFalse);
       expect(veri['sayilar'], {
         'ilan': 1,
         'not': 2,
         'notTalebi': 1,
+        'iletisim': 1,
         'favori': 1,
         'gelenKutusu': 1,
         'notPdf': 1,
@@ -178,7 +187,10 @@ void main() {
 
       final kayitlar =
           await arsiv().collection(HesapSilmeService.kayitKoleksiyonu).get();
-      expect(kayitlar.docs, hasLength(8));
+      expect(kayitlar.docs, hasLength(9));
+      final iletisim =
+          kayitlar.docs.singleWhere((d) => d['tur'] == 'iletisim').data();
+      expect((iletisim['veri'] as Map)['telefon'], '05551112233');
       final ilan = kayitlar.docs.singleWhere((d) => d.id == 'Posts|p1').data();
       expect(ilan['yol'], 'Posts/p1');
       expect((ilan['veri'] as Map)['baslik'], 'Masa lambası');

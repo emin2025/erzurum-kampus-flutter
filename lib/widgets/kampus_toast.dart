@@ -246,12 +246,40 @@ class _ToastKartiState extends State<_ToastKarti> with TickerProviderStateMixin 
     if (!_kapaniyor && _sayac.value < 1) _sayac.forward();
   }
 
+  Widget _aksiyonDugmesi(KampusTonRenkleri r, bool koyu) => TextButton(
+        onPressed: () {
+          widget.aksiyon?.call();
+          kapat();
+        },
+        style: TextButton.styleFrom(
+          foregroundColor: koyu ? r.baslik : r.koyu,
+          backgroundColor: r.zemin,
+          minimumSize: const Size(44, 36),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: r.kenar),
+          ),
+        ),
+        child: Text(
+          widget.aksiyonEtiketi!,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final ust = MediaQuery.paddingOf(context).top;
     final parlaklik = Theme.of(context).brightness;
     final koyu = parlaklik == Brightness.dark;
     final r = widget.ton.renkler(parlaklik);
+
+    // Büyük yazıda ya da dar ekranda düğme metnin yanında durursa mesaj incecik
+    // bir sütuna sıkışıyor; o zaman düğme metnin altına iner.
+    final dugmeAltta = widget.aksiyonEtiketi != null &&
+        (MediaQuery.textScalerOf(context).scale(13) > 13 * 1.2 ||
+            MediaQuery.sizeOf(context).width < 340);
 
     final kart = Container(
       decoration: BoxDecoration(
@@ -309,33 +337,17 @@ class _ToastKartiState extends State<_ToastKarti> with TickerProviderStateMixin 
                             ),
                           ),
                         ],
+                        if (dugmeAltta) ...[
+                          const SizedBox(height: 8),
+                          _aksiyonDugmesi(r, koyu),
+                        ],
                       ],
                     ),
                   ),
-                  if (widget.aksiyonEtiketi != null)
+                  if (widget.aksiyonEtiketi != null && !dugmeAltta)
                     Padding(
                       padding: const EdgeInsets.only(left: 6, right: 6),
-                      child: TextButton(
-                        onPressed: () {
-                          widget.aksiyon?.call();
-                          kapat();
-                        },
-                        style: TextButton.styleFrom(
-                          foregroundColor: koyu ? r.baslik : r.koyu,
-                          backgroundColor: r.zemin,
-                          minimumSize: const Size(44, 36),
-                          tapTargetSize: MaterialTapTargetSize.padded,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(color: r.kenar),
-                          ),
-                        ),
-                        child: Text(
-                          widget.aksiyonEtiketi!,
-                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
-                        ),
-                      ),
+                      child: _aksiyonDugmesi(r, koyu),
                     )
                   else
                     IconButton(

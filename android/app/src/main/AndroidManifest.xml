@@ -4,8 +4,6 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.CAMERA"/>
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <!-- RECORD_AUDIO kaldırıldı: uygulama video yalnızca galeriden seçiyor, kamera kaydı yok -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -40,6 +38,11 @@
                 <data android:scheme="https" android:host="etucampusapp.web.app" android:pathPrefix="/note" />
             </intent-filter>
             
+            <!-- Bağlantıları app_links açıyor; Flutter'ın kendi açıcısı karışmasın -->
+            <meta-data
+              android:name="flutter_deeplinking_enabled"
+              android:value="false" />
+
             <meta-data
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"

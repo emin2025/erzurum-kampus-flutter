@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:erzurum_kampus/screens/FilterOptions.dart';
 import 'package:erzurum_kampus/services/ilan_olaylari.dart';
+import 'package:flutter/foundation.dart';
 
 /// İlanın yaşam döngüsü: aktif ⇄ tamamlandı.
 ///
@@ -13,7 +14,12 @@ import 'package:erzurum_kampus/services/ilan_olaylari.dart';
 class IlanDurumService {
   IlanDurumService({FirebaseFirestore? db}) : _dbOzel = db;
 
-  static final IlanDurumService instance = IlanDurumService();
+  static IlanDurumService? _tek;
+  static IlanDurumService get instance => _tek ??= IlanDurumService();
+
+  /// Testler sahte veriyle çalışan servisi verir; `null` eskisine döner.
+  @visibleForTesting
+  static set testServisi(IlanDurumService? servis) => _tek = servis;
 
   final FirebaseFirestore? _dbOzel;
   FirebaseFirestore get _db => _dbOzel ?? FirebaseFirestore.instance;

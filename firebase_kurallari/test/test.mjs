@@ -6,6 +6,7 @@ import {
 import {
   doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, collection, query, where,
   getDocs, writeBatch, serverTimestamp, increment, arrayUnion, deleteField, runTransaction,
+  collectionGroup,
 } from 'firebase/firestore';
 import {
   ref, uploadString, getDownloadURL, deleteObject, listAll,
@@ -80,10 +81,11 @@ await olmamali('girişsiz ilan okuyamaz', getDoc(doc(db(null), 'Posts', 'ilanA')
 await olmali('girişli ilan okur', getDoc(doc(db(B), 'Posts', 'ilanA')));
 await olmali('girişli başkasının profilini okur', getDoc(doc(db(B), 'users', A)));
 await olmali('isim eşleştirme sorgusu (users listesi)', getDocs(query(collection(db(F), 'users'), where('adAnahtar', '==', 'x'))));
-await olmali('OneSignal belgesi (eski sürüm) okunur', getDoc(doc(db(null), 'onesignal_rest_api_key', 'key')));
+await olmamali('OneSignal belgesi girişsiz okunamaz', getDoc(doc(db(null), 'onesignal_rest_api_key', 'key')));
 await olmamali('OneSignal belgesinin üstüne yazılamaz', setDoc(doc(db(A), 'onesignal_rest_api_key', 'key'), { key: 'saldiri' }));
 
 // ── Kullanıcı belgesi ───────────────────────────────────────────────────────
+await olmamali('yeni belgeyi sahte puanla oluşturamaz', setDoc(doc(db('sahtePuan'), 'users', 'sahtePuan'), { ad: 'S', degerlendirmeSayisi: 99, degerlendirmeOrt: 5 }));
 await olmali('kendi belgesini oluşturur', setDoc(doc(db('yeniKisi'), 'users', 'yeniKisi'), { ad: 'Yeni' }));
 await olmali('pushToken / çevrimiçi / aktif sohbet günceller', updateDoc(doc(db(A), 'users', A), { pushToken: 'p2', isOnline: true, activeChat: 'x', tamAd: 'A Test', adAnahtar: 'a test' }));
 await olmali('activeChat silinir', updateDoc(doc(db(A), 'users', A), { activeChat: deleteField() }));
@@ -95,6 +97,30 @@ await olmamali('alıcı uyuşmazlık sayısını değiştiremez', runTransaction
   const r = doc(db(B), 'users', A); const s = await tx.get(r);
   tx.update(r, { uyusmazlikSayisi: (s.data().uyusmazlikSayisi ?? 0) + 1 });
 }));
+
+// ── E-posta ve telefon (yalnızca sahibi) ────────────────────────────────────
+const iletisim = (kim, kimin) => doc(db(kim), 'users', kimin, 'ozel', 'iletisim');
+await olmali('kendi e-posta/telefon belgesini yazar', setDoc(iletisim(A, A), { email: 'a@ornek.edu.tr', telefon: '0555 111 22 33' }, { merge: true }));
+await olmali('kendi e-posta/telefon belgesini okur', getDoc(iletisim(A, A)));
+await olmali('henüz yazılmamış kendi belgesini okur', getDoc(iletisim(B, B)));
+await olmamali('başkasının e-posta/telefonunu okuyamaz', getDoc(iletisim(B, A)));
+await olmamali('başkasının özel belgelerini listeleyemez', getDocs(collection(db(B), 'users', A, 'ozel')));
+await olmamali('özel belgeler toplu sorguyla okunamaz', getDocs(query(collectionGroup(db(B), 'ozel'))));
+await olmamali('başkasının e-posta/telefonunu değiştiremez', setDoc(iletisim(B, A), { telefon: '1' }, { merge: true }));
+await olmamali('girişsiz e-posta/telefon okunamaz', getDoc(iletisim(null, A)));
+await olmali('yönetici şikâyet için okur', getDoc(iletisim(YONETICI, A)));
+await olmali('kayıt: profil ve özel belge tek seferde', (() => {
+  const d = db('yeniKayit'); const b = writeBatch(d);
+  b.set(doc(d, 'users', 'yeniKayit'), { ad: 'Yeni', olusturmaTarihi: serverTimestamp() });
+  b.set(doc(d, 'users', 'yeniKayit', 'ozel', 'iletisim'), { email: 'y@ornek.edu.tr' });
+  return b.commit(); })());
+await olmali('eski sürüm kaydı hâlâ çalışır (e-posta açık belgede)', setDoc(doc(db('eskiKayit'), 'users', 'eskiKayit'), { ad: 'Eski', email: 'e@ornek.edu.tr', telefon: '+905551112233' }));
+await olmali('numara görünür yapılır', (() => {
+  const d = db(A); const b = writeBatch(d);
+  b.set(doc(d, 'users', A), { telefon: '0555 111 22 33', telefonGorunur: true }, { merge: true });
+  b.set(doc(d, 'users', A, 'ozel', 'iletisim'), { telefon: deleteField() }, { merge: true });
+  return b.commit(); })());
+await olmamali('başkasının numarasını görünür yapamaz', updateDoc(doc(db(B), 'users', A), { telefonGorunur: false }));
 
 // ── İlanlar ─────────────────────────────────────────────────────────────────
 await olmali('ilan verir', setDoc(doc(db(A), 'Posts', 'yeniIlan'), { userId: A, baslik: 'Lamba', paylasimTuru: 'Bağış' }));

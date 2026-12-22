@@ -1,303 +1,250 @@
+import 'dart:async';
+
+import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:erzurum_kampus/giris/ekranlar/sifre_sifirla_ekrani.dart';
+import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/app_buttons.dart';
+import 'package:erzurum_kampus/widgets/app_text_field.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import '../theme/app_colors.dart'; // Kendi renk dosyanın yolunu ayarla
+import 'package:flutter/services.dart';
 
-// Şifremi Unuttum ekranının import'unu kendi projene göre ayarla:
-
+/// E-posta ve şifreyle giren kullanıcının şifresini değiştirmesi.
 class SifreDegismeEkrani extends StatefulWidget {
-  const SifreDegismeEkrani({super.key});
+  const SifreDegismeEkrani({super.key, @visibleForTesting this.auth});
+
+  final FirebaseAuth? auth;
+
+  /// Google ya da Apple ile giren kullanıcının uygulamada şifresi yoktur;
+  /// menüde bu sayfa ona gösterilmez.
+  static bool kullanilabilir(User? k) =>
+      k?.providerData.any((p) => p.providerId == 'password') ?? false;
 
   @override
   State<SifreDegismeEkrani> createState() => _SifreDegismeEkraniState();
 }
 
-class _SifreDegismeEkraniState extends State<SifreDegismeEkrani> with SingleTickerProviderStateMixin {
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  final _formKey = GlobalKey<FormState>();
+class _SifreDegismeEkraniState extends State<SifreDegismeEkrani> {
+  late final FirebaseAuth _auth = widget.auth ?? FirebaseAuth.instance;
+  final _form = GlobalKey<FormState>();
+  final _eski = TextEditingController();
+  final _yeni = TextEditingController();
+  final _tekrar = TextEditingController();
 
-  // Kontrolcüler
-  final TextEditingController _eskiSifreController = TextEditingController();
-  final TextEditingController _yeniSifreController = TextEditingController();
-  final TextEditingController _yeniSifreTekrarController = TextEditingController();
+  bool _otoDenetim = false;
+  bool _kaydediliyor = false;
 
-  // Şifre görünürlük durumları
-  bool _obscureEski = true;
-  bool _obscureYeni = true;
-  bool _obscureTekrar = true;
-
-  bool _isSaving = false;
-
-  late AnimationController _animController;
-  late Animation<double> _fadeAnimation;
-
-  @override
-  void initState() {
-    super.initState();
-    // Sayfa açılış animasyonu
-    _animController = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
-    _fadeAnimation = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
-    _animController.forward();
-  }
+  /// Sunucunun reddettiği şifre: alan değişene kadar hatası altında durur.
+  String? _reddedilenEski;
 
   @override
   void dispose() {
-    _eskiSifreController.dispose();
-    _yeniSifreController.dispose();
-    _yeniSifreTekrarController.dispose();
-    _animController.dispose();
+    _eski.dispose();
+    _yeni.dispose();
+    _tekrar.dispose();
     super.dispose();
   }
 
-  // ─── ŞİFRE GÜNCELLEME İŞLEMİ (FIREBASE) ───────────────────────────────────
-  Future<void> _sifreyiGuncelle() async {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _guncelle() async {
+    FocusScope.of(context).unfocus();
+    final k = _auth.currentUser;
+    if (k == null || k.email == null || _kaydediliyor) return;
+    if (!_form.currentState!.validate()) {
+      setState(() => _otoDenetim = true);
+      return;
+    }
 
-    final user = _auth.currentUser;
-    if (user == null || user.email == null) return;
-
-    setState(() => _isSaving = true);
-
+    setState(() => _kaydediliyor = true);
     try {
-      // 1. Firebase güvenlik gereği önce kullanıcının mevcut şifresini doğruluyoruz (Re-authenticate)
-      final credential = EmailAuthProvider.credential(
-        email: user.email!,
-        password: _eskiSifreController.text.trim(),
+      // Kayıt ve giriş şifreyi olduğu gibi kullanır; burada da kırpılmaz.
+      await k.reauthenticateWithCredential(EmailAuthProvider.credential(
+        email: k.email!,
+        password: _eski.text,
+      ));
+      await k.updatePassword(_yeni.text);
+      TextInput.finishAutofillContext(); // telefon yeni şifreyi kaydetsin
+      KampusToast.basari(
+        'Şifren değişti',
+        mesaj: 'Bir sonraki girişte yeni şifreni kullan.',
+        ikon: Icons.lock_reset_rounded,
       );
-      await user.reauthenticateWithCredential(credential);
-
-      // 2. Doğrulama başarılıysa yeni şifreyi atıyoruz
-      await user.updatePassword(_yeniSifreController.text.trim());
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Şifreniz başarıyla güncellendi! 🔒', style: TextStyle(fontWeight: FontWeight.bold)),
-            backgroundColor: AppColors.success,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-        Navigator.pop(context); // İşlem bitince sayfayı kapat
-      }
+      if (mounted) Navigator.pop(context);
+      return;
     } on FirebaseAuthException catch (e) {
-      String hataMesaji = 'Bir hata oluştu.';
+      debugPrint('Şifre değiştirilemedi: ${e.code}');
       if (e.code == 'wrong-password' || e.code == 'invalid-credential') {
-        hataMesaji = 'Mevcut şifrenizi yanlış girdiniz.';
-      } else if (e.code == 'weak-password') {
-        hataMesaji = 'Yeni şifreniz çok zayıf. Daha güçlü bir şifre belirleyin.';
-      }
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(hataMesaji), backgroundColor: Colors.redAccent),
-        );
+        _reddedilenEski = _eski.text;
+        HapticFeedback.mediumImpact();
+      } else {
+        KampusToast.hata('Şifren değiştirilemedi', mesaj: _mesaj(e));
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Hata: $e'), backgroundColor: Colors.redAccent),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
+      debugPrint('Şifre değiştirilemedi: $e');
+      KampusToast.hata('Şifren değiştirilemedi', mesaj: DostcaHata.metin(e));
     }
+    if (!mounted) return;
+    setState(() {
+      _kaydediliyor = false;
+      _otoDenetim = true;
+    });
+    _form.currentState!.validate();
   }
 
-  // ─── EKRAN ÇİZİMİ (UI) ────────────────────────────────────────────────────
+  static String _mesaj(FirebaseAuthException e) => switch (e.code) {
+        'weak-password' => 'Yeni şifre çok kolay tahmin edilir. Biraz daha uzun seç.',
+        'too-many-requests' =>
+          'Çok fazla deneme yapıldı. Biraz bekleyip tekrar dener misin?',
+        'requires-recent-login' =>
+          'Güvenliğin için çıkış yapıp yeniden girmen gerekiyor.',
+        _ => DostcaHata.metin(e),
+      };
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        centerTitle: true,
-        title: const Text('Şifre İşlemleri', style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.textPrimary),
-          onPressed: () => Navigator.pop(context),
+    return PopScope(
+      canPop: !_kaydediliyor,
+      child: Scaffold(
+        backgroundColor: context.kcBg,
+        appBar: AppBar(
+          elevation: 0,
+          centerTitle: true,
+          title: const Text(
+            'Şifre İşlemleri',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+          ),
+          leading: IconButton(
+            tooltip: 'Geri',
+            icon: const Icon(Icons.arrow_back_ios_new_rounded),
+            onPressed: () => Navigator.maybePop(context),
+          ),
         ),
-      ),
-      body: FadeTransition(
-        opacity: _fadeAnimation,
-        child: GestureDetector(
-          onTap: () => FocusScope.of(context).unfocus(), // Ekrana tıklayınca klavyeyi gizle
+        body: GestureDetector(
+          onTap: () => FocusScope.of(context).unfocus(),
           child: SingleChildScrollView(
             physics: const BouncingScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Üst İkon ve Bilgilendirme
-                  Center(
-                    child: Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: AppColors.accent.withOpacity(0.1),
-                        shape: BoxShape.circle,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+            child: AutofillGroup(
+              child: Form(
+                key: _form,
+                autovalidateMode: _otoDenetim
+                    ? AutovalidateMode.onUserInteraction
+                    : AutovalidateMode.disabled,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(
+                          color: context.kcVurguZemin,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(Icons.lock_reset_rounded,
+                            size: 56, color: context.kcVurgu),
                       ),
-                      child: const Icon(Icons.lock_reset_rounded, size: 64, color: AppColors.accent),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-                  const Center(
-                    child: Text(
-                      'Hesap Güvenliği',
-                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Center(
-                    child: Text(
-                      'Şifrenizi yenilemek için mevcut şifrenizi doğrulamalısınız.',
+                    const SizedBox(height: 20),
+                    Text(
+                      'Şifreni değiştir',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
+                      style: TextStyle(
+                        fontSize: 21,
+                        letterSpacing: -0.4,
+                        fontWeight: FontWeight.w800,
+                        color: context.kcText,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 40),
-
-                  // Eski Şifre Alanı
-                  _buildSectionTitle('Mevcut Şifreniz'),
-                  const SizedBox(height: 12),
-                  _buildPasswordField(
-                    controller: _eskiSifreController,
-                    label: 'Şu anki şifrenizi girin',
-                    isObscured: _obscureEski,
-                    onToggleVisibility: () => setState(() => _obscureEski = !_obscureEski),
-                    validator: (val) => val == null || val.isEmpty ? 'Mevcut şifre boş bırakılamaz' : null,
-                  ),
-                  
-                  // 🔥 ŞİFREMİ UNUTTUM BUTONU 🔥
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: () {
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => SifreSifirlaEkrani(eposta: FirebaseAuth.instance.currentUser?.email)));
+                    const SizedBox(height: 6),
+                    Text(
+                      'Önce şu anki şifreni, sonra yenisini yaz.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 14, color: context.kcSub),
+                    ),
+                    const SizedBox(height: 32),
+                    const FormBasligi('Şu anki şifren'),
+                    const SizedBox(height: 10),
+                    AppTextField(
+                      controller: _eski,
+                      hint: 'Giriş yaparken kullandığın şifre',
+                      prefixIcon: Icons.lock_outline_rounded,
+                      isPassword: true,
+                      enabled: !_kaydediliyor,
+                      textInputAction: TextInputAction.next,
+                      autofillHints: const [AutofillHints.password],
+                      validator: (v) {
+                        if ((v ?? '').isEmpty) return 'Şu anki şifreni yaz.';
+                        if (v == _reddedilenEski) return 'Bu şifre doğru değil.';
+                        return null;
                       },
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      child: const Text(
-                        'Şifremi Unuttum',
-                        style: TextStyle(color: AppColors.accent, fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: _kaydediliyor
+                            ? null
+                            : () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => SifreSifirlaEkrani(
+                                      eposta: _auth.currentUser?.email,
+                                    ),
+                                  ),
+                                ),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                          foregroundColor: context.kcVurgu,
+                        ),
+                        child: const Text('Şifremi unuttum'),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Yeni Şifre Alanı
-                  _buildSectionTitle('Yeni Şifre'),
-                  const SizedBox(height: 12),
-                  _buildPasswordField(
-                    controller: _yeniSifreController,
-                    label: 'Yeni şifrenizi belirleyin',
-                    isObscured: _obscureYeni,
-                    onToggleVisibility: () => setState(() => _obscureYeni = !_obscureYeni),
-                    validator: (val) {
-                      if (val == null || val.isEmpty) return 'Yeni şifre boş bırakılamaz';
-                      if (val.length < 6) return 'Şifre en az 6 karakter olmalıdır';
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Yeni Şifre Tekrar Alanı
-                  _buildSectionTitle('Yeni Şifre (Tekrar)'),
-                  const SizedBox(height: 12),
-                  _buildPasswordField(
-                    controller: _yeniSifreTekrarController,
-                    label: 'Yeni şifrenizi tekrar girin',
-                    isObscured: _obscureTekrar,
-                    onToggleVisibility: () => setState(() => _obscureTekrar = !_obscureTekrar),
-                    validator: (val) {
-                      if (val == null || val.isEmpty) return 'Şifre tekrarı boş bırakılamaz';
-                      if (val != _yeniSifreController.text) return 'Şifreler birbiriyle eşleşmiyor!';
-                      return null;
-                    },
-                  ),
-
-                  const SizedBox(height: 48),
-
-                  // Kaydet Butonu
-                  SizedBox(
-                    width: double.infinity,
-                    height: 56,
-                    child: ElevatedButton(
-                      onPressed: _isSaving ? null : _sifreyiGuncelle,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.accent,
-                        foregroundColor: Colors.white,
-                        elevation: 8,
-                        shadowColor: AppColors.accent.withOpacity(0.4),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      ),
-                      child: _isSaving
-                          ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 3))
-                          : const Text('Şifreyi Güncelle', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+                    const SizedBox(height: 10),
+                    const FormBasligi('Yeni şifren'),
+                    const SizedBox(height: 10),
+                    AppTextField(
+                      controller: _yeni,
+                      hint: 'En az 6 karakter',
+                      prefixIcon: Icons.lock_outline_rounded,
+                      isPassword: true,
+                      enabled: !_kaydediliyor,
+                      textInputAction: TextInputAction.next,
+                      autofillHints: const [AutofillHints.newPassword],
+                      validator: (v) {
+                        final s = v ?? '';
+                        if (s.isEmpty) return 'Yeni şifreni yaz.';
+                        if (s.length < 6) return 'En az 6 karakter olsun.';
+                        if (s == _eski.text) return 'Şu ankinden farklı bir şifre seç.';
+                        return null;
+                      },
                     ),
-                  ),
-                  const SizedBox(height: 40),
-                ],
+                    const SizedBox(height: 14),
+                    AppTextField(
+                      controller: _tekrar,
+                      hint: 'Yeni şifreni bir kez daha yaz',
+                      prefixIcon: Icons.lock_outline_rounded,
+                      isPassword: true,
+                      enabled: !_kaydediliyor,
+                      textInputAction: TextInputAction.done,
+                      autofillHints: const [AutofillHints.newPassword],
+                      onFieldSubmitted: (_) => _guncelle(),
+                      validator: (v) {
+                        if ((v ?? '').isEmpty) return 'Yeni şifreni bir kez daha yaz.';
+                        if (v != _yeni.text) return 'İki şifre aynı değil.';
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 28),
+                    PrimaryButton(
+                      label: 'Şifreyi Güncelle',
+                      isLoading: _kaydediliyor,
+                      onPressed: _guncelle,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  // ─── TASARIM YARDIMCILARI ───────────────────────────────────────────────────
-
-  Widget _buildSectionTitle(String title) {
-    return Text(
-      title,
-      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.textPrimary, letterSpacing: 0.5),
-    );
-  }
-
-  Widget _buildPasswordField({
-    required TextEditingController controller,
-    required String label,
-    required bool isObscured,
-    required VoidCallback onToggleVisibility,
-    required String? Function(String?) validator,
-  }) {
-    return TextFormField(
-      controller: controller,
-      obscureText: isObscured,
-      style: const TextStyle(fontWeight: FontWeight.w500, color: AppColors.textPrimary),
-      validator: validator,
-      decoration: InputDecoration(
-        hintText: label,
-        hintStyle: const TextStyle(color: AppColors.textMuted, fontSize: 14),
-        prefixIcon: const Icon(Icons.lock_outline_rounded, color: AppColors.textMuted),
-        suffixIcon: IconButton(
-          icon: Icon(isObscured ? Icons.visibility_off_rounded : Icons.visibility_rounded, color: AppColors.textMuted),
-          onPressed: onToggleVisibility,
-          splashRadius: 20,
-        ),
-        filled: true,
-        fillColor: Colors.white,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: Colors.grey.shade200, width: 1.5),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: AppColors.accent, width: 2),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: Colors.redAccent, width: 1.5),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: Colors.redAccent, width: 2),
         ),
       ),
     );

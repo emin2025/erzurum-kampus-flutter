@@ -41,6 +41,20 @@ Satılık içeriğin güvenliği:
 - Onay geri alınamaz. Alıcısı olan not silinemez, yalnızca yayından
   kaldırılır; alıcıların erişimi sürer.
 
+## E-posta ve telefon gizliliği
+
+`users/{uid}` belgesini giriş yapan herkes okuyabilir. E-posta orada durmaz;
+telefon ancak sahibi "Numaram tüm kullanıcılara görünsün" kutusunu
+işaretlediyse (`telefonGorunur: true`) orada durur. İkisinin asıl yeri
+yalnızca sahibinin okuyabildiği `users/{uid}/ozel/iletisim` belgesidir.
+
+| Fonksiyon | Ne zaman | Ne yapar |
+|---|---|---|
+| `iletisimiAyir` | `users/{uid}` oluşturuldu | Güncellenmemiş uygulamadan açılan hesabın e-posta ve telefonunu özel belgeye taşır |
+
+Daha önce açılmış hesaplar için bir kez: `node araclar/iletisim_tasi.mjs`
+(sayar), ardından `--uygula` (taşır).
+
 ## Eski sürümlerle birlikte çalışma
 
 Yeni sürüm, mesaja ve karşılanan talebe `sunucuBildirimi: true` yazar.

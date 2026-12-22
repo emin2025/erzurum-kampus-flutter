@@ -19,9 +19,24 @@ extension ThemeColors on BuildContext {
   // İkincil metin
   Color get kcSub   => isDark ? const Color(0xFF9A9A9A) : AppColors.textSecondary;
   // Soluk metin
-  Color get kcMuted => isDark ? const Color(0xFF5A5A5A) : AppColors.textMuted;
+  Color get kcMuted => isDark ? AppColors.darkMuted : AppColors.textMuted;
   // Gölge (dark modda neredeyse sıfır)
   Color get kcShadow => isDark ? Colors.transparent : AppColors.shadowSoft;
+  // Kartın içindeki alan: arama kutusu, çip, yer tutucu. Açık temada kart
+  // beyazından hafifçe ayrılır, karanlıkta kartın bir ton açığıdır.
+  Color get kcAlan => isDark ? kcSurf2 : AppColors.surfaceSecondary;
+  // Marka vurgusu (yazı ve ikon). Dolu butonlarda AppColors.accent kullanılır.
+  Color get kcVurgu => isDark ? const Color(0xFFA5B4FC) : AppColors.accent;
+  // Vurgulu çip / rozet / avatar zemini
+  Color get kcVurguZemin => isDark
+      ? AppColors.accent.withValues(alpha: 0.2)
+      : AppColors.accentSoft;
+  // Hata yazısı ve geri alınamayan işlemler
+  Color get kcHata =>
+      isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+  Color get kcHataZemin => isDark
+      ? AppColors.error.withValues(alpha: 0.16)
+      : AppColors.errorSoft;
 }
 
 /// Uygulamanın tüm renk tanımları — tek kaynak, hiçbir yerde hardcode renk yok.
@@ -40,7 +55,9 @@ abstract final class AppColors {
   // --- Metin ---
   static const Color textPrimary = Color(0xFF0F0E17);
   static const Color textSecondary = Color(0xFF6B7280);
-  static const Color textMuted = Color(0xFFADB5BD);
+  // Tarih, ipucu ve pasif ikonlar: beyaz üstünde 3:1 kontrastın altına inmez.
+  static const Color textMuted = Color(0xFF868FA0);
+  static const Color darkMuted = Color(0xFF7D7D7D);
   static const Color textOnDark = Color(0xFFFFFFFF);
 
   // --- Kenarlık ---

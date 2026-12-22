@@ -75,13 +75,13 @@
 			<string>comgooglemaps</string>
 		</array>
 		<key>NSPhotoLibraryUsageDescription</key>
-		<string>İlanlarınıza fotoğraf veya video ekleyebilmek için galeriye erişim izni gereklidir.</string>
+		<string>İlanlarına, notlarına, profiline ve mesajlarına fotoğraf ya da video ekleyebilmen için galeriye erişim gerekir.</string>
 		<key>NSCameraUsageDescription</key>
-		<string>İlanlarınız için yeni fotoğraf çekebilmek adına kameraya erişim izni gereklidir.</string>
+		<string>İlanlarına, notlarına, profiline ve mesajlarına fotoğraf çekip ekleyebilmen için kameraya erişim gerekir.</string>
 		<key>NSMicrophoneUsageDescription</key>
 		<string>Video çekerken ses kaydedebilmek için mikrofon izni gereklidir.</string>
 		<key>FlutterDeepLinkingEnabled</key>
-		<true/>
+		<false/>
 		<key>UIBackgroundModes</key>
 		<array>
 			<string>remote-notification</string>
@@ -116,8 +116,8 @@
 		<key>ITSAppUsesNonExemptEncryption</key>
 		<false/>
 		<key>NSLocationWhenInUseUsageDescription</key>
-		<string>İlan oluştururken konumunuzu otomatik olarak belirlemek için kullanılır. Kayıp eşya ilanlarında eşyanın kaybolduğu yeri kolay seçmenizi sağlar.</string>
+		<string>İlan verirken bulunduğun yeri haritada tek dokunuşla işaretleyebilmen için kullanılır; örneğin kayıp eşyanın bulunduğu yeri göstermek için.</string>
 		<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-		<string>İlan oluştururken konumunuzu otomatik olarak belirlemek için kullanılır. Kayıp eşya ilanlarında eşyanın kaybolduğu yeri kolay seçmenizi sağlar.</string>
+		<string>İlan verirken bulunduğun yeri haritada tek dokunuşla işaretleyebilmen için kullanılır; örneğin kayıp eşyanın bulunduğu yeri göstermek için.</string>
 	</dict>
 </plist>

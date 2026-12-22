@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../core/dostca_hata.dart';
 import '../core/yonetici.dart';
-import '../screens/PostOptionsBottomSheet.dart' show SikayetPenceresi, SikayetVerisi;
 import 'kampus_bildirim.dart';
+import 'sikayet_penceresi.dart';
 
 /// Bir kullanıcıyı (profilden ya da sohbetten) şikâyet etme akışı.
 ///
@@ -35,11 +35,7 @@ abstract final class KullaniciSikayeti {
       return false;
     }
 
-    final veri = await showDialog<SikayetVerisi>(
-      context: context,
-      builder: (_) =>
-          const SikayetPenceresi(targetType: 'Kullanıcı', kullanici: true),
-    );
+    final veri = await SikayetPenceresi.ac(context, kullanici: true);
     if (veri == null) return false;
 
     final firestore = db ?? FirebaseFirestore.instance;

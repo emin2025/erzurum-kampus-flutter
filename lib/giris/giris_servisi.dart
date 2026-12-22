@@ -11,6 +11,7 @@ import 'package:onesignal_flutter/onesignal_flutter.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 import '../core/dostca_hata.dart';
+import '../services/iletisim_bilgisi.dart';
 
 /// Giriş denemesinin sonucu.
 enum GirisSonucu {
@@ -42,6 +43,7 @@ class GirisServisi {
     FirebaseAuth? auth,
     FirebaseFirestore? db,
     String? Function()? pushKimligi,
+    this.kayitSuresi = const Duration(seconds: 15),
   }) : _auth = auth,
        _db = db,
        _pushKimligi = pushKimligi;
@@ -51,6 +53,9 @@ class GirisServisi {
   final FirebaseAuth? _auth;
   final FirebaseFirestore? _db;
   final String? Function()? _pushKimligi;
+
+  /// Yeni hesabın belgesi için en uzun bekleme.
+  final Duration kayitSuresi;
 
   FirebaseAuth get auth => _auth ?? FirebaseAuth.instance;
   FirebaseFirestore get db => _db ?? FirebaseFirestore.instance;
@@ -142,12 +147,10 @@ class GirisServisi {
     if (k == null) throw const GirisHatasi(DostcaHata.genel);
 
     try {
-      await _kullanicilar.doc(k.uid).set({
-        'email': eposta.trim(),
+      final belge = _belgeyiYaz(k.uid, eposta: eposta.trim(), {
         'ad': ad,
         'soyad': soyad,
         'tamAd': '$ad $soyad'.trim(),
-        'telefon': '',
         'profilResmiUrl': '',
         'isEmailVerified': false,
         'girisYontemi': 'email',
@@ -155,6 +158,8 @@ class GirisServisi {
         'yasalBeyan': _sozlesmeBeyani,
         'olusturmaTarihi': FieldValue.serverTimestamp(),
       });
+      // Bağlantı tam bu anda koparsa yazma hiç bitmez; ekran takılı kalmasın.
+      await belge.timeout(kayitSuresi);
     } catch (e) {
       // Belgesi olmayan yarım hesap kalmasın.
       try {
@@ -322,14 +327,10 @@ class GirisServisi {
     String? yedekEposta,
   }) async {
     final belge = await _guvenli(() => _kullanicilar.doc(k.uid).get());
-    final push = _push();
 
     if (belge.exists) {
-      if (push != null) {
-        try {
-          await _kullanicilar.doc(k.uid).update({'pushToken': push});
-        } catch (_) {}
-      }
+      // Giriş bunu beklemez: zayıf internette ekran takılı kalıyordu.
+      unawaited(pushKimliginiYaz(k.uid));
       return GirisSonucu.basarili;
     }
 
@@ -343,25 +344,40 @@ class GirisServisi {
 
     final (ad, soyad) = adSoyadAyir(adSoyad);
     final adi = yontem == 'google' ? 'Google' : 'Apple';
+    // Bağlantı koptuysa kayıt sırada bekler, internet gelince gönderilir.
     await _guvenli(
-      () => _kullanicilar.doc(k.uid).set({
-        'email': k.email ?? yedekEposta ?? '',
-        'ad': ad,
-        'soyad': soyad,
-        'tamAd': '$ad $soyad'.trim(),
-        'telefon': '',
-        'profilResmiUrl': foto,
-        'isEmailVerified': true,
-        'girisYontemi': yontem,
-        'pushToken': push ?? '',
-        'yasalBeyan': 'Kullanıcı Sözleşmesi $adi girişinde onaylandı.',
-        'olusturmaTarihi': FieldValue.serverTimestamp(),
-      }),
+      () => DostcaHata.yaz(
+        sure: kayitSuresi,
+        _belgeyiYaz(k.uid, eposta: k.email ?? yedekEposta ?? '', {
+          'ad': ad,
+          'soyad': soyad,
+          'tamAd': '$ad $soyad'.trim(),
+          'profilResmiUrl': foto,
+          'isEmailVerified': true,
+          'girisYontemi': yontem,
+          'pushToken': _push() ?? '',
+          'yasalBeyan': 'Kullanıcı Sözleşmesi $adi girişinde onaylandı.',
+          'olusturmaTarihi': FieldValue.serverTimestamp(),
+        }),
+      ),
     );
     return GirisSonucu.basarili;
   }
 
   // ── Yardımcılar ──────────────────────────────────────────────────────────
+
+  /// Yeni hesabın belgeleri. E-posta, herkesin okuyabildiği profil belgesine
+  /// değil yalnızca sahibinin okuyabildiği belgeye yazılır; telefon kayıtta
+  /// hiç sorulmaz (bkz. [IletisimBilgisi]).
+  Future<void> _belgeyiYaz(
+    String uid,
+    Map<String, Object> profil, {
+    required String eposta,
+  }) =>
+      (db.batch()
+            ..set(_kullanicilar.doc(uid), profil)
+            ..set(IletisimBilgisi.ozelBelge(db, uid), {'email': eposta}))
+          .commit();
 
   /// Firebase çağrısını çalıştırır; hatayı Türkçe [GirisHatasi]'na çevirir.
   Future<T> _guvenli<T>(Future<T> Function() islem) async {

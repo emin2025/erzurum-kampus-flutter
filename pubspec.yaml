@@ -1,7 +1,7 @@
 name: erzurum_kampus
 description: "Erzurum'daki öğrenciler için ikinci el eşya, kayıp eşya ve bağış platformu."
 publish_to: 'none'
-version: 1.1.0+30
+version: 1.1.1+33
 
 environment:
   sdk: ^3.11.5

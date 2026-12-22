@@ -11,7 +11,7 @@
 //
 //  Kötüye kullanım sınırları:
 //   • aynı adrese en erken 30 sn'de bir, saatte en fazla 5 kod
-//   • aynı IP'den saatte en fazla 20 kod isteği
+//   • aynı IP'den saatte en fazla 100 kod isteği (kampüs Wi-Fi'ı tek IP)
 //   • kod 10 dakika geçerli, en fazla 5 yanlış deneme
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -39,6 +39,18 @@ export function epostaGecerli(e) {
 /** Belge kimliği: adres kendisi yazılmaz. */
 export function epostaAnahtari(e) {
   return createHash('sha256').update(`kod:${epostaSade(e)}`).digest('hex');
+}
+
+/**
+ * İsteği yapanın IP'si. X-Forwarded-For'un başını istemci kendisi yazabilir
+ * (express'in `req.ip` değeri de oradan gelir); gerçek adresi Google listenin
+ * SONUNA ekler. Baştaki kullanılsaydı IP sınırı sahte başlıkla aşılırdı.
+ */
+export function istemciIp(istek) {
+  const baslik = istek?.headers?.['x-forwarded-for'];
+  const liste = String(Array.isArray(baslik) ? baslik.join(',') : baslik ?? '')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  return liste.at(-1) ?? istek?.socket?.remoteAddress ?? istek?.ip ?? null;
 }
 
 export function ipAnahtari(ip) {

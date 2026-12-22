@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
@@ -8,8 +10,9 @@ import 'not_servisi.dart';
 //  NotAkisi — not listesi: filtre + arama + sayfa sayfa yükleme
 //
 //  Filtre ve arama sunucuda yapılır (paylasimTuru, aramaAnahtarlari); bir
-//  seferde 20 not gelir, kaydırdıkça devamı. Yayından kaldırılanlar ve
-//  aramadaki diğer kelimelere uymayanlar burada süzülür.
+//  seferde 20 not gelir, kaydırdıkça devamı. Yayından kaldırılanlar,
+//  engellenen kişilerin notları ve aramadaki diğer kelimelere uymayanlar
+//  burada süzülür.
 // ─────────────────────────────────────────────────────────────────────────────
 
 enum NotFiltresi { hepsi, ucretsiz, satilik }
@@ -19,7 +22,7 @@ class NotAkisi extends ChangeNotifier {
     FirebaseFirestore? db,
     this.sayfaBoyu = 20,
     bool olaylariDinle = true,
-  }) : _db = db ?? FirebaseFirestore.instance {
+  }) : _db = db ?? NotServisi.instance.db {
     if (olaylariDinle) NotOlaylari.surum.addListener(_olay);
   }
 
@@ -32,6 +35,7 @@ class NotAkisi extends ChangeNotifier {
   NotFiltresi _filtre = NotFiltresi.hepsi;
   String _arama = '';
   final List<DersNotu> _notlar = [];
+  Set<String> _gizliSahipler = const {};
   DocumentSnapshot<Map<String, dynamic>>? _son;
   bool _bitti = false;
   bool _yukleniyor = false;
@@ -42,7 +46,9 @@ class NotAkisi extends ChangeNotifier {
 
   NotFiltresi get filtre => _filtre;
   String get arama => _arama;
-  List<DersNotu> get notlar => List.unmodifiable(_notlar);
+  List<DersNotu> get notlar => List.unmodifiable(
+    _notlar.where((n) => !_gizliSahipler.contains(n.userId)),
+  );
   bool get bitti => _bitti;
   bool get yukleniyor => _yukleniyor;
 
@@ -51,33 +57,50 @@ class NotAkisi extends ChangeNotifier {
   Object? get hata => _hata;
   bool get aramaVar => _arama.trim().isNotEmpty;
 
+  /// Engellenen kişiler: notları listede görünmez.
+  set gizliSahipler(Set<String> yeni) {
+    if (setEquals(yeni, _gizliSahipler)) return;
+    _gizliSahipler = {...yeni};
+    _bildir();
+  }
+
   void filtrele(NotFiltresi f) {
     if (f == _filtre) return;
     _filtre = f;
     yenile();
   }
 
-  void ara(String metin) {
+  void ara(String metin, {bool sessiz = false}) {
     if (metin.trim() == _arama.trim()) return;
     _arama = metin;
-    yenile();
+    yenile(sessiz: sessiz);
   }
 
-  Future<void> yenile() async {
+  /// Listeyi baştan okur. [sessiz] iken eldeki notlar, yenileri gelene kadar
+  /// ekranda kalır (aşağı çekip yenileme, not ekleme ya da düzenleme sonrası).
+  Future<void> yenile({bool sessiz = false}) async {
     final istek = ++_istek;
-    _notlar.clear();
-    _son = null;
-    _bitti = false;
     _hata = null;
-    _yuklendi = false;
     _yukleniyor = false;
-    _bildir();
-    await _getir(istek);
+    if (!sessiz || _notlar.isEmpty) {
+      _notlar.clear();
+      _son = null;
+      _bitti = false;
+      _yuklendi = false;
+    }
+    await _getir(istek, bastan: true);
   }
 
   Future<void> dahaFazla() async {
-    if (_yukleniyor || _bitti || _hata != null) return;
+    if (_yukleniyor || _bitti || _hata != null || !_yuklendi) return;
     await _getir(_istek);
+  }
+
+  /// Hata sonrası kaldığı yerden sürdürür.
+  Future<void> tekrarDene() async {
+    if (_yukleniyor) return;
+    _hata = null;
+    await _getir(_istek, bastan: _notlar.isEmpty);
   }
 
   Query<Map<String, dynamic>> _sorgu() {
@@ -95,31 +118,36 @@ class NotAkisi extends ChangeNotifier {
     return q.orderBy('timestamp', descending: true);
   }
 
-  Future<void> _getir(int istek) async {
+  Future<void> _getir(int istek, {bool bastan = false}) async {
     _yukleniyor = true;
     _bildir();
     try {
-      var eklenen = 0;
-      for (var tur = 0; tur <= _enFazlaEkSayfa && !_bitti; tur++) {
+      var son = bastan ? null : _son;
+      var bitti = false;
+      final gelen = <DersNotu>[];
+      final eldekiler = bastan ? <String>{} : {for (final n in _notlar) n.id};
+      for (var tur = 0; tur <= _enFazlaEkSayfa && !bitti; tur++) {
         var q = _sorgu();
-        if (_son != null) q = q.startAfterDocument(_son!);
+        if (son != null) q = q.startAfterDocument(son);
         final s = await q.limit(sayfaBoyu).get();
         if (istek != _istek) return; // filtre ya da arama değişti
-        if (s.docs.isNotEmpty) _son = s.docs.last;
-        if (s.docs.length < sayfaBoyu) _bitti = true;
-        final mevcut = _notlar.map((n) => n.id).toSet();
+        // Çevrimdışıyken yarım önbellek "hepsi bu kadar" sanılmasın.
+        if (s.metadata.isFromCache && s.docs.length < sayfaBoyu) {
+          throw TimeoutException('Notlar: çevrim dışı');
+        }
+        if (s.docs.isNotEmpty) son = s.docs.last;
+        bitti = s.docs.length < sayfaBoyu;
         for (final b in s.docs) {
           final n = DersNotu.belgeden(b);
-          if (!n.yayinda ||
-              mevcut.contains(n.id) ||
-              !NotArama.eslesir(n, _arama)) {
-            continue;
-          }
-          _notlar.add(n);
-          eklenen++;
+          if (!n.yayinda || !NotArama.eslesir(n, _arama)) continue;
+          if (eldekiler.add(n.id)) gelen.add(n);
         }
-        if (eklenen > 0) break;
+        if (gelen.isNotEmpty) break;
       }
+      if (bastan) _notlar.clear();
+      _notlar.addAll(gelen);
+      _son = son;
+      _bitti = bitti;
     } catch (e) {
       if (istek != _istek) return;
       debugPrint('Notlar yüklenemedi: $e');
@@ -133,7 +161,7 @@ class NotAkisi extends ChangeNotifier {
     }
   }
 
-  void _olay() => yenile();
+  void _olay() => yenile(sessiz: true);
 
   void _bildir() {
     if (!_kapandi) notifyListeners();

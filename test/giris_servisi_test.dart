@@ -128,7 +128,13 @@ void main() {
         final belgeler = await db.collection('users').get();
         expect(belgeler.docs, hasLength(1));
         final v = belgeler.docs.single.data();
-        expect(v['email'], 'ali@atauni.edu.tr');
+        expect(v, isNot(contains('email')), reason: 'herkes okuyabilir');
+        expect(v, isNot(contains('telefon')), reason: 'kayıtta sorulmaz');
+        final ozel = await belgeler.docs.single.reference
+            .collection('ozel')
+            .doc('iletisim')
+            .get();
+        expect(ozel.data(), {'email': 'ali@atauni.edu.tr'});
         expect(v['ad'], 'Ali Veli');
         expect(v['soyad'], 'Kara');
         expect(v['tamAd'], 'Ali Veli Kara');

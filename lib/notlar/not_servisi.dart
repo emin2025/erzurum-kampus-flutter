@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,6 +15,9 @@ import 'ders_notu.dart';
 //  değerlendirdim). Sayaçları, puanları, alıcıya erişimi ve arama
 //  anahtarlarını sunucu hesaplar (functions/index.js); kurallar istemcinin
 //  bu alanlara dokunmasına izin vermez.
+//
+//  Yazma işlemleri `bool` döner: true sunucuya ulaştı, false bağlantı yok ve
+//  sıraya alındı (bağlantı gelince kendiliğinden gider).
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Not eklendi / düzenlendi / kaldırıldı: açık listeler kendini yeniler.
@@ -60,16 +66,23 @@ class NotServisi {
     : _db = db ?? FirebaseFirestore.instance,
       _auth = auth ?? FirebaseAuth.instance;
 
-  static final NotServisi instance = NotServisi();
+  static NotServisi? _tek;
+  static NotServisi get instance => _tek ??= NotServisi();
+
+  /// Testler sahte veriyle çalışan servisi verir; `null` eskisine döner.
+  @visibleForTesting
+  static set testServisi(NotServisi? servis) => _tek = servis;
 
   final FirebaseFirestore _db;
   final FirebaseAuth _auth;
 
   static const _indirilenlerAnahtari = 'notlar.indirilenler';
+  static const _sonBolumAnahtari = 'notlar.son_bolum';
   static const _mesajSiniri = 300;
   static const _yorumSiniri = 500;
 
   String? get uid => _auth.currentUser?.uid;
+  FirebaseFirestore get db => _db;
 
   String _girisGerekli() {
     final u = uid;
@@ -89,8 +102,13 @@ class NotServisi {
 
   // ── Not ────────────────────────────────────────────────────────────────────
 
-  Stream<DersNotu?> notuDinle(String id) =>
-      notRef(id).snapshots().map((b) => b.exists ? DersNotu.belgeden(b) : null);
+  /// Not silinmişse null gelir. Bağlantı yokken önbellekte bulunamayan not
+  /// "silinmiş" değildir: hata olarak bildirilir.
+  Stream<DersNotu?> notuDinle(String id) => notRef(id).snapshots().map((b) {
+    if (b.exists) return DersNotu.belgeden(b);
+    if (b.metadata.isFromCache) throw TimeoutException('Not: çevrim dışı');
+    return null;
+  });
 
   Future<DersNotu?> notuGetir(String id) async {
     final b = await notRef(id).get();
@@ -127,13 +145,11 @@ class NotServisi {
   }
 
   /// Sayaç sunucuda beğeni belgelerinden sayılır.
-  Future<void> begen(String notId, {required bool begeni}) async {
+  Future<bool> begen(String notId, {required bool begeni}) {
     final ref = notRef(notId).collection('likes').doc(_girisGerekli());
-    if (begeni) {
-      await ref.set({'ts': FieldValue.serverTimestamp()});
-    } else {
-      await ref.delete();
-    }
+    return DostcaHata.yaz(
+      begeni ? ref.set({'ts': FieldValue.serverTimestamp()}) : ref.delete(),
+    );
   }
 
   // ── Satın alma talebi (alıcı) ──────────────────────────────────────────────
@@ -150,7 +166,7 @@ class NotServisi {
 
   /// Talep satıcıya düşer; bildirimi ve sayacı sunucu halleder. Reddedilen
   /// talep yeniden açılabilir.
-  Future<void> talepEt(DersNotu not, {String mesaj = ''}) async {
+  Future<bool> talepEt(DersNotu not, {String mesaj = ''}) async {
     final u = _girisGerekli();
     if (not.sahibi(u)) {
       throw FirebaseException(
@@ -160,17 +176,20 @@ class NotServisi {
       );
     }
     final ben = await profilim();
-    await notRef(not.id).collection('talepler').doc(u).set({
-      'durum': TalepDurumu.bekliyor.kayit,
-      'userAd': ben.ad.isEmpty ? 'Kampüs öğrencisi' : ben.ad,
-      'userPhotoUrl': ben.foto,
-      'mesaj': _kirp(mesaj, _mesajSiniri),
-      'timestamp': FieldValue.serverTimestamp(),
-    });
+    return DostcaHata.yaz(
+      notRef(not.id).collection('talepler').doc(u).set({
+        'durum': TalepDurumu.bekliyor.kayit,
+        'userAd': ben.ad.isEmpty ? 'Kampüs öğrencisi' : ben.ad,
+        'userPhotoUrl': ben.foto,
+        'mesaj': _kirp(mesaj, _mesajSiniri),
+        'timestamp': FieldValue.serverTimestamp(),
+      }),
+    );
   }
 
-  Future<void> talebiGeriCek(String notId) =>
-      notRef(notId).collection('talepler').doc(_girisGerekli()).delete();
+  Future<bool> talebiGeriCek(String notId) => DostcaHata.yaz(
+    notRef(notId).collection('talepler').doc(_girisGerekli()).delete(),
+  );
 
   /// Alıcının bütün talepleri (bekleyen, onaylanan, reddedilen).
   Stream<List<TalepOzeti>> taleplerim({int limit = 100}) {
@@ -196,14 +215,16 @@ class NotServisi {
       .map((s) => s.docs.map(NotTalebi.belgeden).toList());
 
   /// Onaylanınca erişimi sunucu verir (PDF / kilitli sayfalar alıcıya açılır).
-  Future<void> talebiYanitla(
+  Future<bool> talebiYanitla(
     String notId,
     String aliciUid, {
     required bool onay,
-  }) => notRef(notId).collection('talepler').doc(aliciUid).update({
-    'durum': (onay ? TalepDurumu.onaylandi : TalepDurumu.reddedildi).kayit,
-    'yanitZamani': FieldValue.serverTimestamp(),
-  });
+  }) => DostcaHata.yaz(
+    notRef(notId).collection('talepler').doc(aliciUid).update({
+      'durum': (onay ? TalepDurumu.onaylandi : TalepDurumu.reddedildi).kayit,
+      'yanitZamani': FieldValue.serverTimestamp(),
+    }),
+  );
 
   // ── İçerik ─────────────────────────────────────────────────────────────────
 
@@ -291,21 +312,23 @@ class NotServisi {
       .map((s) => s.docs.map(NotDegerlendirmesi.belgeden).toList());
 
   /// Yalnızca erişimi onaylanmış alıcı, bir kez. Ortalamaları sunucu hesaplar.
-  Future<void> degerlendir(
+  Future<bool> degerlendir(
     DersNotu not, {
     required int yildiz,
     String yorum = '',
   }) async {
     final u = _girisGerekli();
     final ben = await profilim();
-    await notRef(not.id).collection('degerlendirmeler').doc(u).set({
-      'yildiz': yildiz.clamp(1, 5),
-      'yorum': _kirp(yorum, _yorumSiniri),
-      'buyerAd': ben.ad.isEmpty ? 'Kampüs öğrencisi' : ben.ad,
-      'buyerPhotoUrl': ben.foto,
-      'saticiUid': not.userId,
-      'timestamp': FieldValue.serverTimestamp(),
-    });
+    return DostcaHata.yaz(
+      notRef(not.id).collection('degerlendirmeler').doc(u).set({
+        'yildiz': yildiz.clamp(1, 5),
+        'yorum': _kirp(yorum, _yorumSiniri),
+        'buyerAd': ben.ad.isEmpty ? 'Kampüs öğrencisi' : ben.ad,
+        'buyerPhotoUrl': ben.foto,
+        'saticiUid': not.userId,
+        'timestamp': FieldValue.serverTimestamp(),
+      }),
+    );
   }
 
   // ── Sorun ve şikâyet ───────────────────────────────────────────────────────
@@ -365,29 +388,28 @@ class NotServisi {
       // Belge yoksa kural "resource" okuyamaz ve reddeder: yazmaya geç.
       if (e.code != 'permission-denied') rethrow;
     }
-    await ref.set(veri);
+    await DostcaHata.yaz(ref.set(veri));
     return true;
   }
 
   // ── Sahibin işlemleri ──────────────────────────────────────────────────────
 
-  Future<void> guncelle(String notId, Map<String, dynamic> alanlar) async {
-    await notRef(notId).update(alanlar);
+  Future<bool> guncelle(String notId, Map<String, dynamic> alanlar) async {
+    final ulasti = await DostcaHata.yaz(notRef(notId).update(alanlar));
     NotOlaylari.bildir();
+    return ulasti;
   }
 
   /// Yayından kaldırılan not listelerde ve aramada görünmez, yeni talep
   /// alamaz; önceden alanlar erişimini korur.
-  Future<void> yayinDurumu(String notId, {required bool yayinda}) async {
-    await notRef(
-      notId,
-    ).update({'durum': yayinda ? NotDurumu.yayinda : NotDurumu.kaldirildi});
-    NotOlaylari.bildir();
-  }
+  Future<bool> yayinDurumu(String notId, {required bool yayinda}) => guncelle(
+    notId,
+    {'durum': yayinda ? NotDurumu.yayinda : NotDurumu.kaldirildi},
+  );
 
   /// Kalıcı silme: dosyaları ve alt kayıtları sunucu temizler. Alıcısı olan
   /// not silinemez (kurallar da izin vermez); yayından kaldırılır.
-  Future<void> sil(DersNotu not) async {
+  Future<bool> sil(DersNotu not) async {
     if (not.satisSayisi > 0) {
       throw FirebaseException(
         plugin: 'notlar',
@@ -396,8 +418,9 @@ class NotServisi {
             'Bu notu alan öğrenciler var; silmek yerine yayından kaldırabilirsin.',
       );
     }
-    await notRef(not.id).delete();
+    final ulasti = await DostcaHata.yaz(notRef(not.id).delete());
     NotOlaylari.bildir();
+    return ulasti;
   }
 
   // ── Kişiler ────────────────────────────────────────────────────────────────
@@ -427,13 +450,45 @@ class NotServisi {
     final d =
         (await _db.collection('users').doc(u).get()).data() ??
         const <String, dynamic>{};
+    final bolum = _dolu(d['bolum']) ?? await _sonBolum(u);
     _profilimUid = u;
     return _profilim = Profilim(
       ad: _adSoyad(d),
       foto: _dolu(d['profilResmiUrl']) ?? _dolu(d['photoUrl']) ?? '',
-      bolum: _dolu(d['bolum']) ?? '',
+      bolum: bolum,
       universite: _dolu(d['universite']) ?? '',
     );
+  }
+
+  /// Profilde bölüm yazmıyorsa, not paylaşırken ya da isterken son yazılan
+  /// bölüm bir sonraki formda hazır gelir.
+  Future<void> bolumuHatirla(String bolum) async {
+    final b = bolum.trim();
+    final u = uid;
+    if (b.isEmpty || u == null) return;
+    try {
+      final tercih = await SharedPreferences.getInstance();
+      if (tercih.getString('$_sonBolumAnahtari.$u') == b) return;
+      await tercih.setString('$_sonBolumAnahtari.$u', b);
+      _profilim = null;
+    } catch (e) {
+      debugPrint('Bölüm hatırlanamadı: $e');
+    }
+  }
+
+  Future<String> _sonBolum(String u) async {
+    try {
+      final tercih = await SharedPreferences.getInstance();
+      return tercih.getString('$_sonBolumAnahtari.$u') ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Kullanıcı adını ya da fotoğrafını değiştirdi: sonraki not ve talep yeni
+  /// bilgilerle gitsin.
+  void kisiDegisti(String uid) {
+    if (_profilimUid == uid) _profilim = null;
   }
 
   static String _adSoyad(Map<String, dynamic> d) {

@@ -1,6 +1,7 @@
 import 'package:erzurum_kampus/core/dostca_hata.dart';
-import 'package:erzurum_kampus/widgets/kampus_toast.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/form_denetimi.dart';
+import 'package:erzurum_kampus/widgets/kampus_toast.dart';
 import 'package:flutter/material.dart';
 
 import '../bilesenler/not_bilgi_formu.dart';
@@ -75,7 +76,11 @@ class _NotDuzenleEkraniState extends State<NotDuzenleEkrani> {
 
   Future<void> _kaydet() async {
     FocusScope.of(context).unfocus();
-    if (!(_form.currentState?.validate() ?? false)) return;
+    _b.etiketiTamamla();
+    if (!formuDenetle(_form)) {
+      KampusToast.uyari('Eksik ya da hatalı alan var', context: context);
+      return;
+    }
     final alanlar = _degisenler();
     if (alanlar.isEmpty) {
       Navigator.pop(context);
@@ -83,10 +88,14 @@ class _NotDuzenleEkraniState extends State<NotDuzenleEkrani> {
     }
     setState(() => _kaydediliyor = true);
     try {
-      await NotServisi.instance.guncelle(widget.not.id, alanlar);
-      if (!mounted) return;
-      KampusToast.basari('Değişiklikler kaydedildi', context: context);
-      Navigator.pop(context);
+      final ulasti = await NotServisi.instance.guncelle(widget.not.id, alanlar);
+      KampusToast.basari(
+        'Değişiklikler kaydedildi',
+        mesaj: ulasti
+            ? null
+            : 'Bağlantın yavaş; internet gelince tamamlanacak.',
+      );
+      if (mounted) Navigator.pop(context);
     } catch (e) {
       if (!mounted) return;
       setState(() => _kaydediliyor = false);
@@ -98,10 +107,32 @@ class _NotDuzenleEkraniState extends State<NotDuzenleEkrani> {
     }
   }
 
+  /// Kaydedilmemiş değişiklik varken geri basılırsa önce sorulur.
+  Future<void> _geri() async {
+    if (_kaydediliyor) return;
+    final cik = await notOnayi(
+      context,
+      baslik: 'Değişiklikler kaydedilmedi',
+      mesaj: 'Şimdi çıkarsan yaptığın değişiklikler kaybolur.',
+      onay: 'Kaydetmeden çık',
+      vazgec: 'Düzenlemeye dön',
+      tehlikeli: true,
+      ikon: Icons.edit_off_rounded,
+    );
+    if (cik && mounted) Navigator.pop(context);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !_kaydediliyor,
+    return ListenableBuilder(
+      listenable: _b,
+      builder: (context, child) => PopScope(
+        canPop: !_kaydediliyor && _degisenler().isEmpty,
+        onPopInvokedWithResult: (cikti, _) {
+          if (!cikti) _geri();
+        },
+        child: child!,
+      ),
       child: Scaffold(
         backgroundColor: context.kcBg,
         appBar: AppBar(
@@ -114,38 +145,42 @@ class _NotDuzenleEkraniState extends State<NotDuzenleEkrani> {
         ),
         body: Form(
           key: _form,
-          child: ListView(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-            children: [
-              if (widget.not.satilik) ...[
-                NotFiyatAlani(bilgi: _b),
-                const SizedBox(height: 20),
-              ],
-              NotBilgiFormu(bilgi: _b),
-              const SizedBox(height: 18),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.info_outline_rounded,
-                    size: 18,
-                    color: context.kcSub,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Dosyalar ve paylaşım türü değiştirilemez; notu alanların erişimi '
-                      'bozulmasın diye. Farklı bir dosya paylaşmak için yeni not oluştur.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        height: 1.45,
-                        color: context.kcSub,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.not.satilik) ...[
+                  NotFiyatAlani(bilgi: _b),
+                  const SizedBox(height: 20),
+                ],
+                NotBilgiFormu(bilgi: _b),
+                const SizedBox(height: 18),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 18,
+                      color: context.kcSub,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Dosyalar ve paylaşım türü değiştirilemez; notu alanların erişimi '
+                        'bozulmasın diye. Farklı bir dosya paylaşmak için yeni not oluştur.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.45,
+                          color: context.kcSub,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
         bottomNavigationBar: Container(
@@ -164,7 +199,6 @@ class _NotDuzenleEkraniState extends State<NotDuzenleEkrani> {
                 ikon: Icons.check_rounded,
                 yukleniyor: _kaydediliyor,
                 onPressed: _kaydet,
-                renk: AppColors.accent,
               ),
             ),
           ),

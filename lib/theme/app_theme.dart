@@ -104,6 +104,10 @@ abstract final class AppTheme {
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
         labelStyle: const TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.w500),
         floatingLabelStyle: const TextStyle(color: AppColors.accent, fontWeight: FontWeight.w600),
+        helperStyle: const TextStyle(fontSize: 12, height: 1.35, color: AppColors.textSecondary),
+        counterStyle: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+        prefixIconColor: AppColors.textMuted,
+        suffixIconColor: AppColors.textMuted,
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
         enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
         focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.accent, width: 2)),
@@ -143,7 +147,7 @@ abstract final class AppTheme {
   // Yüzey   : #141414 (kartlar, menüler)
   // Yüzey 2  : #1F1F1F (input alanları, chip arka planı)
   // Kenar    : #2A2A2A (ince sınır çizgileri)
-  // Metin    : #F5F5F5 / #9A9A9A / #5A5A5A
+  // Metin    : #F5F5F5 / #9A9A9A / #7D7D7D
 
   static const Color _darkBg        = Color(0xFF0A0A0A);
   static const Color _darkSurface   = Color(0xFF141414);
@@ -151,7 +155,7 @@ abstract final class AppTheme {
   static const Color _darkBorder    = Color(0xFF2A2A2A);
   static const Color _darkText      = Color(0xFFF5F5F5);
   static const Color _darkTextSub   = Color(0xFF9A9A9A);
-  static const Color _darkTextMuted = Color(0xFF5A5A5A);
+  static const Color _darkTextMuted = AppColors.darkMuted;
 
   static ThemeData get dark {
     return ThemeData(
@@ -239,6 +243,10 @@ abstract final class AppTheme {
         labelStyle:         const TextStyle(color: _darkTextSub,   fontWeight: FontWeight.w500),
         floatingLabelStyle: const TextStyle(color: AppColors.accent, fontWeight: FontWeight.w600),
         hintStyle:          const TextStyle(color: _darkTextMuted),
+        helperStyle:        const TextStyle(fontSize: 12, height: 1.35, color: _darkTextSub),
+        counterStyle:       const TextStyle(fontSize: 11.5, color: _darkTextMuted),
+        prefixIconColor:    _darkTextMuted,
+        suffixIconColor:    _darkTextMuted,
         border:            OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
         enabledBorder:     OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: _darkBorder)),
         focusedBorder:     OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.accent, width: 2)),

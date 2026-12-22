@@ -11,7 +11,6 @@ import '../core/dostca_hata.dart';
 /// Sohbet ekranı ve mesaj listesi aynı kuralı kullansın diye tek yerde durur.
 abstract final class SohbetTemizleyici {
   /// Firestore bir batch'te en fazla 500 işlem kabul eder.
-  @visibleForTesting
   static const parca = 450;
 
   static String sohbetKimligi(String a, String b) =>

@@ -1,4 +1,5 @@
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/kisi_avatari.dart';
 import 'package:flutter/material.dart';
 
 import '../ders_notu.dart';
@@ -123,11 +124,20 @@ class _NotKartiState extends State<NotKarti> {
                               color: context.kcSub,
                             ),
                           ),
+                          const SizedBox(height: 6),
                           const Spacer(),
                           Row(
                             children: [
-                              NotFiyatRozeti(not: n),
-                              const Spacer(),
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: NotFiyatRozeti(not: n),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
                               if (n.degerlendirmeSayisi > 0) ...[
                                 const Icon(
                                   Icons.star_rounded,
@@ -153,9 +163,9 @@ class _NotKartiState extends State<NotKarti> {
                           else
                             Row(
                               children: [
-                                NotAvatari(
+                                KisiAvatari(
                                   ad: n.userAd,
-                                  foto: n.userPhotoUrl,
+                                  url: n.userPhotoUrl,
                                   boyut: 20,
                                 ),
                                 const SizedBox(width: 6),
@@ -249,14 +259,13 @@ class _UstEtiket extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final renk = yayinda ? AppColors.accent : AppColors.textSecondary;
     return Text(
       yayinda ? 'SENİN NOTUN' : 'YAYINDA DEĞİL',
       style: TextStyle(
         fontSize: 10.5,
         fontWeight: FontWeight.w800,
         letterSpacing: 0.6,
-        color: context.isDark ? renk.withValues(alpha: 0.9) : renk,
+        color: yayinda ? context.kcVurgu : context.kcSub,
       ),
     );
   }
@@ -273,7 +282,9 @@ class _SahipSatiri extends StatelessWidget {
       parcalar.add(
         NotRozeti(
           metin: '${not.talepSayisi} bekleyen talep',
-          renk: const Color(0xFFB45309),
+          renk: context.isDark
+              ? const Color(0xFFFCD34D)
+              : const Color(0xFFB45309),
           zemin: context.isDark
               ? const Color(0xFF3A2A0A)
               : AppColors.warningSoft,

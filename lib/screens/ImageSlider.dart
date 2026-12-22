@@ -2,16 +2,10 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:flutter/material.dart';
 
-/// Java'daki ImageSliderAdapter'ın Flutter karşılığı.
+/// İlan fotoğrafları: yana kaydırılır, dokununca tam ekran açılır.
 ///
-/// - Resim URL listesini PageView ile gösterir.
-/// - Video thumbnail'ları (videoResimList) sona eklenir, üstüne play ikonu çizilir.
-/// - Tıklamada [onImageTap] (resim detay) veya [onVideoThumbnailTap] (video aç) çağrılır.
-/// - [isFullscreen] = true olduğunda büyük görüntüleme modundadır.
-///
-/// Java'daki NORMAL_OPTIONS ≡ centerCrop + cache
-/// Java'daki FULLSCREEN_OPTIONS ≡ fitCenter + cache
-/// (Flutter'da cached_network_image paketi kurulunca TODO yorumları açılacak)
+/// Videoların ilk kareleri ([videoResimUrls]) sona eklenir ve üstünde oynatma
+/// simgesi durur; dokununca [onVideoThumbnailTap] o videonun sırasıyla çağrılır.
 class ImageSlider extends StatefulWidget {
   const ImageSlider({
     super.key,
@@ -22,6 +16,7 @@ class ImageSlider extends StatefulWidget {
     this.onImageTap,
     this.onVideoThumbnailTap,
     this.height = 240,
+    this.sayac = true,
   });
 
   final List<String> imageUrls;
@@ -32,8 +27,11 @@ class ImageSlider extends StatefulWidget {
   final List<String> videoResimUrls;
   final bool isFullscreen;
   final void Function(int index)? onImageTap;
-  final VoidCallback? onVideoThumbnailTap;
+  final void Function(int videoSirasi)? onVideoThumbnailTap;
   final double height;
+
+  /// Sağ üstteki "2/5" sayacı.
+  final bool sayac;
 
   @override
   State<ImageSlider> createState() => _ImageSliderState();
@@ -79,7 +77,7 @@ class _ImageSliderState extends State<ImageSlider> {
               return GestureDetector(
                 onTap: () {
                   if (isVideo) {
-                    widget.onVideoThumbnailTap?.call();
+                    widget.onVideoThumbnailTap?.call(i - widget.imageUrls.length);
                   } else {
                     if (widget.imageUrls.isNotEmpty) {
                       widget.onImageTap?.call(i);
@@ -124,7 +122,7 @@ class _ImageSliderState extends State<ImageSlider> {
             ),
 
           // ── Resim sayısı rozeti ───────────────────────────────────────
-          if (items.length > 1)
+          if (widget.sayac && items.length > 1)
             Positioned(
               top: 10,
               right: 10,
@@ -166,35 +164,37 @@ class _NetworkImage extends StatelessWidget {
   }
 }
 
+/// Fotoğraf inerken: sakin, düz bir zemin. (Her fotoğrafta dönen bir gösterge
+/// hem göz yoruyor hem de kaydırırken fazladan çizim yaptırıyordu.)
 class _ImagePlaceholder extends StatelessWidget {
   const _ImagePlaceholder();
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: AppColors.surfaceSecondary,
-      child: const Center(
-        child: CircularProgressIndicator(
-          strokeWidth: 2,
-          color: AppColors.accent,
+  Widget build(BuildContext context) => ColoredBox(
+        color: context.kcAlan,
+        child: Center(
+          child: Icon(Icons.image_outlined,
+              size: 40, color: context.kcMuted.withValues(alpha: 0.45)),
         ),
-      ),
-    );
-  }
+      );
 }
 
 class _ImageError extends StatelessWidget {
   const _ImageError();
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: AppColors.surfaceSecondary,
-      child: const Center(
-        child: Icon(Icons.broken_image_outlined, size: 48, color: AppColors.textMuted),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => ColoredBox(
+        color: context.kcAlan,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.broken_image_outlined, size: 40, color: context.kcMuted),
+            const SizedBox(height: 8),
+            Text('Fotoğraf yüklenemedi',
+                style: TextStyle(fontSize: 12.5, color: context.kcSub)),
+          ],
+        ),
+      );
 }
 
 class _PlayIcon extends StatelessWidget {
@@ -232,7 +232,7 @@ class _DotsIndicator extends StatelessWidget {
           width: active ? 18 : 6,
           height: 6,
           decoration: BoxDecoration(
-            color: active ? AppColors.accent : Colors.white54,
+            color: active ? Colors.white : Colors.white54,
             borderRadius: BorderRadius.circular(3),
           ),
         );

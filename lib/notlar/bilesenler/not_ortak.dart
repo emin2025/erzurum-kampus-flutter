@@ -1,5 +1,9 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:erzurum_kampus/core/fiyat_formatter.dart';
+import 'package:erzurum_kampus/core/turkce.dart';
+import 'package:erzurum_kampus/core/zaman.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/kampus_onay.dart';
 import 'package:flutter/material.dart';
 
 import '../ders_notu.dart';
@@ -50,34 +54,17 @@ abstract final class NotRenkleri {
 }
 
 abstract final class NotBicim {
-  static const _aylar = [
-    'Oca',
-    'Şub',
-    'Mar',
-    'Nis',
-    'May',
-    'Haz',
-    'Tem',
-    'Ağu',
-    'Eyl',
-    'Eki',
-    'Kas',
-    'Ara',
-  ];
-
-  /// 150 → "₺150", 1250 → "₺1.250", 12.5 → "₺12,50"
+  /// 150 → "150 ₺", 1250 → "1.250 ₺", 12.5 → "12,50 ₺"
+  ///
+  /// İlanlardaki yazımla aynı: tutar önce, ₺ sonra.
   static String fiyat(double? f) {
     if (f == null) return '';
-    final tam = f.truncate();
-    final kurus = ((f - tam) * 100).round();
-    final rakam = tam.toString();
-    final buf = StringBuffer();
-    for (var i = 0; i < rakam.length; i++) {
-      if (i > 0 && (rakam.length - i) % 3 == 0) buf.write('.');
-      buf.write(rakam[i]);
-    }
-    if (kurus > 0) buf.write(',${kurus.toString().padLeft(2, '0')}');
-    return '₺$buf';
+    final toplam = (f * 100).round();
+    final kurus = toplam % 100;
+    final lira = BinlikAyiriciFormatter.bicimle('${toplam ~/ 100}');
+    return kurus == 0
+        ? '$lira ₺'
+        : '$lira,${kurus.toString().padLeft(2, '0')} ₺';
   }
 
   /// 950 → "950", 1200 → "1,2B"
@@ -90,18 +77,7 @@ abstract final class NotBicim {
 
   static String puan(double p) => p.toStringAsFixed(1).replaceAll('.', ',');
 
-  static String zaman(DateTime? t) {
-    if (t == null) return 'az önce';
-    final fark = DateTime.now().difference(t);
-    if (fark.inMinutes < 1) return 'az önce';
-    if (fark.inMinutes < 60) return '${fark.inMinutes} dk önce';
-    if (fark.inHours < 24) return '${fark.inHours} sa önce';
-    if (fark.inDays == 1) return 'dün';
-    if (fark.inDays < 7) return '${fark.inDays} gün önce';
-    if (fark.inDays < 30) return '${fark.inDays ~/ 7} hf önce';
-    final yil = t.year == DateTime.now().year ? '' : ' ${t.year}';
-    return '${t.day} ${_aylar[t.month - 1]}$yil';
-  }
+  static String zaman(DateTime? t) => Zaman.once(t);
 
   /// "Fizik I · 3. Dönem" gibi kısa satır.
   static String dersSatiri(DersNotu n) =>
@@ -166,11 +142,11 @@ class UretilenKapak extends StatelessWidget {
         .toList();
     if (kelimeler.isEmpty) return 'N';
     if (kelimeler.length == 1) {
-      final k = kelimeler.first.characters;
-      return k.take(2).toString().toUpperCase();
+      return Turkce.buyuk(kelimeler.first.characters.take(2).toString());
     }
-    return (kelimeler[0].characters.first + kelimeler[1].characters.first)
-        .toUpperCase();
+    return Turkce.buyuk(
+      kelimeler[0].characters.first + kelimeler[1].characters.first,
+    );
   }
 
   @override
@@ -334,57 +310,6 @@ class NotYildizlari extends StatelessWidget {
   }
 }
 
-/// Profil fotoğrafı; yoksa baş harf.
-class NotAvatari extends StatelessWidget {
-  const NotAvatari({
-    super.key,
-    required this.ad,
-    required this.foto,
-    this.boyut = 40,
-  });
-  final String ad;
-  final String foto;
-  final double boyut;
-
-  @override
-  Widget build(BuildContext context) {
-    final harf = ad.trim().isEmpty
-        ? '?'
-        : ad.trim().characters.first.toUpperCase();
-    final yedek = Container(
-      width: boyut,
-      height: boyut,
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
-          colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
-        ),
-      ),
-      alignment: Alignment.center,
-      child: Text(
-        harf,
-        style: TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.w700,
-          fontSize: boyut * 0.4,
-        ),
-      ),
-    );
-    if (foto.isEmpty) return yedek;
-    return ClipOval(
-      child: CachedNetworkImage(
-        imageUrl: foto,
-        width: boyut,
-        height: boyut,
-        fit: BoxFit.cover,
-        memCacheWidth: (boyut * 3).round(),
-        placeholder: (_, _) => yedek,
-        errorWidget: (_, _, _) => yedek,
-      ),
-    );
-  }
-}
-
 /// Bölüm başlığı: "Değerlendirmeler  (12)"
 class NotBolumBasligi extends StatelessWidget {
   const NotBolumBasligi(this.metin, {super.key, this.sag});
@@ -433,7 +358,13 @@ Future<T?> notSayfasiAc<T>(
     builder: (c) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(c).bottom),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+        // Alt boşluk telefonun gezinme çubuğunu da hesaba katar.
+        padding: EdgeInsets.fromLTRB(
+          20,
+          10,
+          20,
+          20 + MediaQuery.paddingOf(c).bottom,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -475,7 +406,7 @@ Future<T?> notSayfasiAc<T>(
   );
 }
 
-/// Onay penceresi. Onaylanırsa true.
+/// Onay penceresi (uygulamanın ortak penceresi). Onaylanırsa true.
 Future<bool> notOnayi(
   BuildContext context, {
   required String baslik,
@@ -484,79 +415,15 @@ Future<bool> notOnayi(
   String vazgec = 'Vazgeç',
   bool tehlikeli = false,
   IconData? ikon,
-}) async {
-  final sonuc = await showDialog<bool>(
-    context: context,
-    builder: (c) => AlertDialog(
-      backgroundColor: c.kcSurf,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      icon: ikon == null
-          ? null
-          : Icon(
-              ikon,
-              size: 30,
-              color: tehlikeli ? AppColors.error : AppColors.accent,
-            ),
-      title: Text(
-        baslik,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          fontSize: 18,
-          fontWeight: FontWeight.w800,
-          color: c.kcText,
-        ),
-      ),
-      content: Text(
-        mesaj,
-        textAlign: TextAlign.center,
-        style: TextStyle(fontSize: 14, height: 1.5, color: c.kcSub),
-      ),
-      actionsAlignment: MainAxisAlignment.center,
-      actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      actions: [
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => Navigator.pop(c, false),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(46),
-                  side: BorderSide(color: c.kcBord),
-                  foregroundColor: c.kcText,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: Text(vazgec),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton(
-                onPressed: () => Navigator.pop(c, true),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(46),
-                  backgroundColor: tehlikeli
-                      ? AppColors.error
-                      : AppColors.accent,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: Text(
-                  onay,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
-  return sonuc ?? false;
-}
+}) => kampusOnay(
+  context,
+  baslik: baslik,
+  mesaj: mesaj,
+  onay: onay,
+  vazgec: vazgec,
+  tehlikeli: tehlikeli,
+  ikon: ikon,
+);
 
 /// Ekranlarda kullanılan geniş ana buton (gradyan) ve ikincil buton.
 class NotButonu extends StatelessWidget {
@@ -588,7 +455,7 @@ class NotButonu extends StatelessWidget {
             height: 20,
             child: CircularProgressIndicator(
               strokeWidth: 2.2,
-              color: ikincil ? AppColors.accent : Colors.white,
+              color: ikincil ? context.kcVurgu : Colors.white,
             ),
           )
         : Row(
@@ -599,13 +466,15 @@ class NotButonu extends StatelessWidget {
                 const SizedBox(width: 8),
               ],
               Flexible(
-                child: Text(
-                  etiket,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    etiket,
+                    maxLines: 1,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),
@@ -617,9 +486,7 @@ class NotButonu extends StatelessWidget {
         onPressed: aktif ? onPressed : null,
         style: OutlinedButton.styleFrom(
           minimumSize: const Size.fromHeight(52),
-          foregroundColor: context.isDark
-              ? const Color(0xFFA5B4FC)
-              : AppColors.accent,
+          foregroundColor: context.kcVurgu,
           side: BorderSide(color: context.kcBord),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
@@ -658,6 +525,8 @@ class NotButonu extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 52),
               child: Center(
+                // Verilmezse düğme alt çubukta bütün ekranı kaplar.
+                heightFactor: 1,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: IconTheme(
@@ -683,7 +552,7 @@ InputDecoration notAlanSusu(
   required String etiket,
   String? ipucu,
   IconData? ikon,
-  String? onEk,
+  String? sonEk,
   String? sayac,
 }) {
   OutlineInputBorder kenar(Color r, [double k = 1]) => OutlineInputBorder(
@@ -694,13 +563,13 @@ InputDecoration notAlanSusu(
     labelText: etiket,
     hintText: ipucu,
     prefixIcon: ikon == null ? null : Icon(ikon, size: 20),
-    prefixText: onEk,
+    suffixText: sonEk,
     counterText: sayac,
     filled: true,
-    fillColor: context.kcSurf2.withValues(alpha: context.isDark ? 1 : 0.55),
+    fillColor: context.kcAlan,
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     border: kenar(context.kcBord),
-    enabledBorder: kenar(Colors.transparent),
+    enabledBorder: kenar(context.kcBord.withValues(alpha: 0.7)),
     focusedBorder: kenar(AppColors.accent, 1.6),
     errorBorder: kenar(AppColors.error),
     focusedErrorBorder: kenar(AppColors.error, 1.6),

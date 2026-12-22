@@ -1,385 +1,432 @@
-import 'package:erzurum_kampus/theme/app_colors.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/not_detay_ekrani.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/not_paylas_ekrani.dart';
+import 'package:erzurum_kampus/screens/ChatScreen.dart';
+import 'package:erzurum_kampus/screens/ProfileScreen.dart';
+import 'package:erzurum_kampus/services/engelleme_servisi.dart';
+import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/durum_gorunumleri.dart';
+import 'package:erzurum_kampus/widgets/esit_yazi.dart';
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
+import 'package:erzurum_kampus/widgets/kampus_onay.dart';
+import 'package:flutter/material.dart';
 
 import 'NoteRequestCard.dart';
 import 'NoteRequestModel.dart';
 import 'NoteRequestScreen.dart';
 import 'NoteRequestService.dart';
 
+/// Not istekleri: hangi dersin notu aranıyor, hangileri karşılandı.
 class NoteRequestFeedScreen extends StatefulWidget {
-  const NoteRequestFeedScreen({super.key});
+  const NoteRequestFeedScreen({super.key, this.baslangic = 0});
+
+  /// 0: Bekleyen, 1: Karşılanan, 2: İsteklerim
+  final int baslangic;
 
   @override
   State<NoteRequestFeedScreen> createState() => _NoteRequestFeedScreenState();
 }
 
-class _NoteRequestFeedScreenState extends State<NoteRequestFeedScreen>
-    with SingleTickerProviderStateMixin {
-  final _service          = NoteRequestService.instance;
-  final _searchController = TextEditingController();
+class _NoteRequestFeedScreenState extends State<NoteRequestFeedScreen> {
+  static const _sekmeler = ['Bekleyen', 'Karşılanan', 'İsteklerim'];
+  static const _sekmeYazisi = TextStyle(
+    fontSize: 13.5,
+    fontWeight: FontWeight.w700,
+  );
 
-  late final TabController _tabController;
-  String _aramaMetni   = '';
-  String? _durumFiltre;  // null=Tümü, 'bekliyor', 'karsilandi'
+  final _servis = NoteRequestService.instance;
+  final _arama = TextEditingController();
+  final _odak = FocusNode();
+  Set<String> _engelli = const {};
+  StreamSubscription<List<EngelKaydi>>? _engelSub;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(() {
-      if (_tabController.indexIsChanging) return;
-      setState(() {
-        switch (_tabController.index) {
-          case 1:
-            _durumFiltre = 'bekliyor';
-          case 2:
-            _durumFiltre = 'karsilandi';
-          default:
-            _durumFiltre = null;
-        }
-      });
-    });
+    final u = _servis.uid;
+    if (u != null) {
+      _engelSub = EngellemeServisi.kayitlar(u, db: _servis.db).listen(
+        (l) => setState(() => _engelli = {for (final k in l) k.uid}),
+        onError: (Object e) => debugPrint('Engellenenler okunamadı: $e'),
+      );
+    }
   }
 
   @override
   void dispose() {
-    _tabController.dispose();
-    _searchController.dispose();
+    _engelSub?.cancel();
+    _arama.dispose();
+    _odak.dispose();
     super.dispose();
   }
 
-  List<NoteRequest> _filtrele(List<NoteRequest> talepler) {
-    if (_aramaMetni.isEmpty) return talepler;
-    final ara = _aramaMetni.toLowerCase();
-    return talepler.where((t) {
-      return t.dersAdi.toLowerCase().contains(ara) ||
-          t.bolum.toLowerCase().contains(ara) ||
-          t.fakulte.toLowerCase().contains(ara) ||
-          t.aciklama.toLowerCase().contains(ara);
-    }).toList();
-  }
+  // ── İşlemler ───────────────────────────────────────────────────────────────
 
-  @override
-  Widget build(BuildContext context) {
-    final currentUid = FirebaseAuth.instance.currentUser?.uid;
+  void _git(Widget sayfa) =>
+      Navigator.push(context, MaterialPageRoute<void>(builder: (_) => sayfa));
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: _buildAppBar(),
-      floatingActionButton: _buildFab(context),
-      body: Column(
-        children: [
-          // ── Arama ──────────────────────────────
-          _SearchBar(
-            controller: _searchController,
-            onChanged: (v) => setState(() => _aramaMetni = v),
-          ),
+  void _istekAc() => _git(NoteRequestScreen(ders: _arama.text.trim()));
 
-          // ── Tab Bar ────────────────────────────
-          _buildTabBar(),
+  void _mesaj(NoteRequest i) => _git(ChatScreen(
+        hedefUserId: i.userId,
+        teklifMesaj: 'Merhaba, "${i.dersAdi}" için not isteğini gördüm. ',
+      ));
 
-          // ── Liste ──────────────────────────────
-          Expanded(
-            child: StreamBuilder<List<NoteRequest>>(
-              stream: _service.talepleriDinle(durumFiltre: _durumFiltre),
-              builder: (context, snap) {
-                if (snap.connectionState == ConnectionState.waiting) {
-                  return const Center(
-                    child: CircularProgressIndicator(color: AppColors.accent),
-                  );
-                }
-                if (snap.hasError) {
-                  return Center(
-                    child: Text('Hata: ${snap.error}',
-                        style: const TextStyle(color: AppColors.error)),
-                  );
-                }
-
-                final talepler = _filtrele(snap.data ?? []);
-
-                if (talepler.isEmpty) {
-                  return _EmptyView(
-                    filtre: _durumFiltre,
-                    onTalepEt: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => const NoteRequestScreen()),
-                    ),
-                  );
-                }
-
-                return RefreshIndicator(
-                  color: AppColors.accent,
-                  onRefresh: () async => setState(() {}),
-                  child: ListView.builder(
-                    padding: const EdgeInsets.only(top: 8, bottom: 100),
-                    itemCount: talepler.length,
-                    itemBuilder: (context, i) {
-                      final talep = talepler[i];
-                      return NoteRequestCard(
-                        request: talep,
-                        currentUserId: currentUid,
-                        onKarsilaTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => NotPaylasEkrani(
-                              talepId: talep.id,
-                              talepDersAdi: talep.dersAdi,
-                            ),
-                          ),
-                        ),
-                        onSilTap: currentUid == talep.userId
-                            ? () => _talepSil(talep)
-                            : null,
-                        onNotGoruntuleTap: talep.karsilayanNoteId != null
-                            ? () => _notaGit(talep.karsilayanNoteId!)
-                            : null,
-                      );
-                    },
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
+  Future<void> _sil(NoteRequest i) async {
+    final evet = await kampusOnay(
+      context,
+      baslik: 'İsteği sil?',
+      mesaj: i.isKarsilandi
+          ? '"${i.dersAdi}" isteğin listeden kalkar. Paylaşılan not silinmez.'
+          : '"${i.dersAdi}" isteğin listeden kalkar; artık kimse göremez.',
+      onay: 'Sil',
+      tehlikeli: true,
+      ikon: Icons.delete_outline_rounded,
     );
-  }
-
-  void _notaGit(String noteId) => Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => NotDetayEkrani(notId: noteId)),
+    if (!evet) return;
+    try {
+      final ulasti = await _servis.sil(i.id);
+      KampusToast.bilgi(
+        'İsteğin silindi',
+        mesaj: ulasti ? null : 'Bağlantın yavaş; internet gelince tamamlanacak.',
       );
-
-  Future<void> _talepSil(NoteRequest talep) async {
-    final onay = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Talebi Sil',
-            style: TextStyle(fontWeight: FontWeight.w800)),
-        content: const Text('Bu talebi silmek istiyor musunuz?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Vazgeç',
-                style: TextStyle(color: AppColors.textSecondary)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.error,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-            child: const Text('Sil'),
-          ),
-        ],
-      ),
-    );
-    if (onay != true) return;
-    await _service.talepSil(talep.id);
+    } catch (e) {
+      KampusToast.hata('İstek silinemedi', mesaj: DostcaHata.metin(e));
+    }
   }
 
-  AppBar _buildAppBar() {
-    return AppBar(
-      backgroundColor: AppColors.surface,
-      foregroundColor: AppColors.textPrimary,
-      elevation: 0,
-      centerTitle: false,
-      title: Row(
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(Icons.help_outline_rounded,
-                size: 18, color: Colors.white),
-          ),
-          const SizedBox(width: 10),
-          const Text(
-            'Not Talepleri',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: AppColors.textPrimary,
-            ),
-          ),
-        ],
-      ),
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(1),
-        child: Container(height: 1, color: AppColors.border),
-      ),
+  NoteRequestCard _kart(NoteRequest i) {
+    final benim = i.userId == _servis.uid;
+    final notId = i.karsilayanNoteId;
+    return NoteRequestCard(
+      key: ValueKey(i.id),
+      request: i,
+      benim: benim,
+      onKarsila: () => _git(NotPaylasEkrani(istek: i)),
+      onMesaj: () => _mesaj(i),
+      onSil: () => _sil(i),
+      onProfil: () => _git(ProfileScreen(userId: i.userId)),
+      onNotuAc: notId == null ? null : () => _git(NotDetayEkrani(notId: notId)),
     );
   }
 
-  Widget _buildTabBar() {
-    return Container(
-      color: AppColors.surface,
-      child: TabBar(
-        controller: _tabController,
-        labelColor: AppColors.accent,
-        unselectedLabelColor: AppColors.textSecondary,
-        indicatorColor: AppColors.accent,
-        indicatorWeight: 2.5,
-        labelStyle:
-            const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-        unselectedLabelStyle: const TextStyle(fontSize: 13),
-        tabs: const [
-          Tab(text: 'Tümü'),
-          Tab(text: 'Bekleyen'),
-          Tab(text: 'Karşılanan'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFab(BuildContext context) {
-    final isLoggedIn = FirebaseAuth.instance.currentUser != null;
-    return FloatingActionButton.extended(
-      onPressed: () {
-        if (!isLoggedIn) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Not istemek için giriş yapmalısınız.'),
-            backgroundColor: AppColors.error,
-          ));
-          return;
-        }
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const NoteRequestScreen()),
-        );
-      },
-      backgroundColor: const Color(0xFF6366F1),
-      foregroundColor: Colors.white,
-      icon: const Icon(Icons.add_rounded, size: 20),
-      label: const Text(
-        'Not İste',
-        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-      ),
-    );
-  }
-}
-
-// ── Arama Kutusu ──────────────────────────────────────────────────────────────
-
-class _SearchBar extends StatelessWidget {
-  final TextEditingController controller;
-  final ValueChanged<String> onChanged;
-  const _SearchBar({required this.controller, required this.onChanged});
+  // ── Ekran ──────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: AppColors.surface,
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-      child: TextField(
-        controller: controller,
-        onChanged: onChanged,
-        style:
-            const TextStyle(fontSize: 14, color: AppColors.textPrimary),
-        decoration: InputDecoration(
-          hintText: 'Ders adı, bölüm ara...',
-          hintStyle:
-              const TextStyle(fontSize: 13, color: AppColors.textMuted),
-          prefixIcon: const Icon(Icons.search_rounded,
-              color: AppColors.textMuted, size: 20),
-          suffixIcon: controller.text.isNotEmpty
-              ? IconButton(
-                  icon: const Icon(Icons.close_rounded,
-                      color: AppColors.textMuted, size: 18),
-                  onPressed: () {
-                    controller.clear();
-                    onChanged('');
-                  },
-                )
-              : null,
-          filled: true,
-          fillColor: AppColors.surfaceSecondary,
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide.none,
+    return DefaultTabController(
+      length: 3,
+      initialIndex: widget.baslangic.clamp(0, 2),
+      child: Scaffold(
+        backgroundColor: context.kcBg,
+        appBar: AppBar(
+          backgroundColor: context.kcSurf,
+          surfaceTintColor: Colors.transparent,
+          title: const Text(
+            'Not İstekleri',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
           ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide:
-                const BorderSide(color: AppColors.accent, width: 1.5),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(106),
+            child: Column(
+              children: [
+                _aramaAlani(),
+                EsitYazi(
+                  etiketler: _sekmeler,
+                  stil: _sekmeYazisi,
+                  bosluk: 8,
+                  child: TabBar(
+                  labelColor: context.kcVurgu,
+                  unselectedLabelColor: context.kcSub,
+                  indicatorColor: AppColors.accent,
+                  indicatorWeight: 2.5,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  labelStyle: _sekmeYazisi,
+                  tabs: [
+                    for (final s in _sekmeler)
+                      Tab(height: 46, child: _SekmeAdi(s)),
+                  ],
+                ),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-// ── Boş Durum ─────────────────────────────────────────────────────────────────
-
-class _EmptyView extends StatelessWidget {
-  final String? filtre;
-  final VoidCallback onTalepEt;
-  const _EmptyView({this.filtre, required this.onTalepEt});
-
-  @override
-  Widget build(BuildContext context) {
-    final mesaj = filtre == 'karsilandi'
-        ? 'Henüz karşılanan talep yok.'
-        : filtre == 'bekliyor'
-            ? 'Şu an bekleyen talep yok.'
-            : 'Henüz hiç not talebi yok.\nİlk talebi sen oluştur!';
-
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(40),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _istekAc,
+          backgroundColor: const Color(0xFF4F46E5),
+          foregroundColor: Colors.white,
+          icon: const Icon(Icons.add_rounded, size: 21),
+          label: const Text(
+            'İstek aç',
+            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+          ),
+        ),
+        body: TabBarView(
           children: [
-            const Icon(Icons.help_outline_rounded,
-                size: 72, color: AppColors.textMuted),
-            const SizedBox(height: 16),
-            Text(
-              mesaj,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                  fontSize: 15, color: AppColors.textSecondary, height: 1.5),
-            ),
-            if (filtre == null) ...[
-              const SizedBox(height: 20),
-              ElevatedButton.icon(
-                onPressed: onTalepEt,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF6366F1),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 20, vertical: 12),
+            _IstekSekmesi(
+              key: const PageStorageKey('bekleyen'),
+              kaynak: (sinir) =>
+                  _servis.istekler(karsilanan: false, sinir: sinir),
+              aranan: _arama.text,
+              engelli: _engelli,
+              kart: _kart,
+              ust: const Padding(
+                padding: EdgeInsets.fromLTRB(16, 6, 16, 6),
+                child: KampusIpucu(
+                  baslik: 'Elinde bu notlardan biri var mı?',
+                  mesaj:
+                      '"Bende var"a dokunup notunu paylaş; isteyene biz haber verelim.',
+                  ton: KampusTon.ipucu,
+                  ikon: Icons.volunteer_activism_rounded,
+                  hatirlaAnahtari: 'notlar.istekler.bende_var',
+                  yogun: true,
                 ),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('Not İste',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 14)),
               ),
-            ],
+              bosBaslik: 'Bekleyen istek yok',
+              bosMesaj: 'Aradığın bir not varsa ilk isteği sen aç.',
+              istekAc: _istekAc,
+            ),
+            _IstekSekmesi(
+              key: const PageStorageKey('karsilanan'),
+              kaynak: (sinir) =>
+                  _servis.istekler(karsilanan: true, sinir: sinir),
+              aranan: _arama.text,
+              engelli: _engelli,
+              kart: _kart,
+              bosBaslik: 'Henüz karşılanan istek yok',
+              bosMesaj:
+                  'Bir isteğe not paylaşıldığında burada görünür, herkes yararlanır.',
+            ),
+            _IstekSekmesi(
+              key: const PageStorageKey('isteklerim'),
+              kaynak: (sinir) => _servis.isteklerim(sinir: sinir),
+              aranan: _arama.text,
+              engelli: const {},
+              kart: _kart,
+              bosBaslik: 'Henüz istek açmadın',
+              bosMesaj:
+                  'Aradığın dersi yaz; notu olan biri paylaşınca sana haber verelim.',
+              istekAc: _istekAc,
+            ),
           ],
         ),
       ),
     );
   }
+
+  Widget _aramaAlani() => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+        child: SizedBox(
+          height: 46,
+          child: TextField(
+            controller: _arama,
+            focusNode: _odak,
+            onChanged: (_) => setState(() {}),
+            onTapOutside: (_) => _odak.unfocus(),
+            textInputAction: TextInputAction.search,
+            style: TextStyle(fontSize: 15, color: context.kcText),
+            decoration: InputDecoration(
+              hintText: 'Ders ya da bölüm ara',
+              hintStyle: TextStyle(color: context.kcMuted, fontSize: 14.5),
+              prefixIcon:
+                  Icon(Icons.search_rounded, color: context.kcSub, size: 21),
+              suffixIcon: _arama.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Temizle',
+                      icon: Icon(Icons.close_rounded,
+                          size: 19, color: context.kcSub),
+                      onPressed: () => setState(_arama.clear),
+                    ),
+              filled: true,
+              fillColor: context.kcAlan,
+              contentPadding: EdgeInsets.zero,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none,
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide:
+                    const BorderSide(color: AppColors.accent, width: 1.4),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class _SekmeAdi extends StatelessWidget {
+  const _SekmeAdi(this.ad);
+  final String ad;
+
+  @override
+  Widget build(BuildContext context) =>
+      FittedBox(fit: BoxFit.scaleDown, child: Text(ad, maxLines: 1));
+}
+
+/// Bir sekmenin canlı listesi. Kaynağını ilk açıldığında kurar ve sekmeler
+/// arasında gezerken korur; sorun olursa yeniden bağlanabilir.
+class _IstekSekmesi extends StatefulWidget {
+  const _IstekSekmesi({
+    super.key,
+    required this.kaynak,
+    required this.aranan,
+    required this.engelli,
+    required this.kart,
+    required this.bosBaslik,
+    required this.bosMesaj,
+    this.istekAc,
+    this.ust,
+  });
+
+  final Stream<List<NoteRequest>> Function(int sinir) kaynak;
+  final String aranan;
+  final Set<String> engelli;
+  final Widget Function(NoteRequest) kart;
+  final String bosBaslik;
+  final String bosMesaj;
+  final VoidCallback? istekAc;
+  final Widget? ust;
+
+  @override
+  State<_IstekSekmesi> createState() => _IstekSekmesiState();
+}
+
+class _IstekSekmesiState extends State<_IstekSekmesi>
+    with AutomaticKeepAliveClientMixin {
+  static const _adim = 60;
+
+  int _sinir = _adim;
+  late Stream<List<NoteRequest>> _akis = widget.kaynak(_sinir);
+
+  @override
+  bool get wantKeepAlive => true;
+
+  void _bagla() => setState(() => _akis = widget.kaynak(_sinir));
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return StreamBuilder<List<NoteRequest>>(
+      stream: _akis,
+      builder: (context, s) {
+        final hepsi = s.data;
+        if (hepsi == null) {
+          if (s.hasError) {
+            return KampusDurumSayfasi(
+              child: KampusDurum.hata(
+                hata: s.error,
+                baslik: 'İstekler yüklenemedi',
+                tekrar: _bagla,
+              ),
+            );
+          }
+          return const IskeletListesi(
+            satir: _IstekIskeleti(),
+            adet: 4,
+            dolgu: EdgeInsets.only(top: 8),
+          );
+        }
+
+        final aranan = widget.aranan.trim();
+        final liste = [
+          for (final i in hepsi)
+            if (!widget.engelli.contains(i.userId) && i.eslesir(aranan)) i,
+        ];
+        final dahaVar = hepsi.length >= _sinir;
+
+        if (liste.isEmpty && !dahaVar) {
+          return KampusDurumSayfasi(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 56),
+              child: KampusDurum(
+                ikon: aranan.isEmpty
+                    ? Icons.campaign_rounded
+                    : Icons.manage_search_rounded,
+                baslik: aranan.isEmpty
+                    ? widget.bosBaslik
+                    : '"$aranan" için istek yok',
+                mesaj: aranan.isEmpty ? widget.bosMesaj : null,
+                aksiyonEtiketi: widget.istekAc == null ? null : 'İstek aç',
+                aksiyonIkonu: Icons.add_rounded,
+                aksiyon: widget.istekAc,
+              ),
+            ),
+          );
+        }
+
+        return ListView(
+          padding: const EdgeInsets.only(top: 6, bottom: 100),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          children: [
+            if (widget.ust != null && aranan.isEmpty) widget.ust!,
+            for (final i in liste) widget.kart(i),
+            if (dahaVar)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Center(
+                  child: TextButton.icon(
+                    onPressed: () {
+                      _sinir += _adim;
+                      _bagla();
+                    },
+                    style: TextButton.styleFrom(
+                      foregroundColor: context.kcVurgu,
+                      minimumSize: const Size(0, 44),
+                    ),
+                    icon: const Icon(Icons.expand_more_rounded),
+                    label: const Text('Daha eskileri göster'),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _IstekIskeleti extends StatelessWidget {
+  const _IstekIskeleti();
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: context.kcSurf,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: context.kcBord.withValues(alpha: 0.6)),
+        ),
+        child: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                IskeletKutu(en: 170, boy: 16),
+                Spacer(),
+                IskeletKutu(en: 52, boy: 24, yaricap: 8),
+              ],
+            ),
+            SizedBox(height: 12),
+            IskeletKutu(en: 130, boy: 22, yaricap: 9),
+            SizedBox(height: 12),
+            IskeletKutu(en: double.infinity, boy: 12),
+            SizedBox(height: 18),
+            Row(
+              children: [
+                IskeletKutu(boy: 32, daire: true),
+                SizedBox(width: 9),
+                IskeletKutu(en: 100, boy: 13),
+                Spacer(),
+                IskeletKutu(en: 96, boy: 38, yaricap: 12),
+              ],
+            ),
+          ],
+        ),
+      );
 }

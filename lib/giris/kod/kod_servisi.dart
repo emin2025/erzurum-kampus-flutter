@@ -130,7 +130,11 @@ class KodServisi {
         bekle != null
             ? KodHatasi(KodHatasiTuru.bekle, bekle: bekle)
             : const KodHatasi(KodHatasiTuru.kilit),
-      'deadline-exceeded' => const KodHatasi(KodHatasiTuru.sureDoldu),
+      // Yavaş bağlantıda istek zaman aşımına uğrayınca Firebase de aynı kodu
+      // üretir; kodun süresinin dolduğunu yalnızca sunucunun notu gösterir.
+      'deadline-exceeded'
+          when ayrinti is Map && ayrinti['neden'] == 'sure' =>
+        const KodHatasi(KodHatasiTuru.sureDoldu),
       'not-found' => const KodHatasi(KodHatasiTuru.yok),
       'permission-denied' => const KodHatasi(KodHatasiTuru.yanlis),
       'invalid-argument' => const KodHatasi(KodHatasiTuru.gecersiz),

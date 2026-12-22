@@ -10,9 +10,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   group('Biçimler', () {
     test('fiyat binlik ayraçlı ve kuruşlu yazılır', () {
-      expect(NotBicim.fiyat(150), '₺150');
-      expect(NotBicim.fiyat(1250), '₺1.250');
-      expect(NotBicim.fiyat(12.5), '₺12,50');
+      expect(NotBicim.fiyat(150), '150 ₺');
+      expect(NotBicim.fiyat(1250), '1.250 ₺');
+      expect(NotBicim.fiyat(12.5), '12,50 ₺');
+      expect(NotBicim.fiyat(12.999), '13 ₺');
       expect(NotBicim.fiyat(null), '');
     });
 
@@ -27,7 +28,7 @@ void main() {
       final simdi = DateTime.now();
       expect(NotBicim.zaman(simdi), 'az önce');
       expect(NotBicim.zaman(simdi.subtract(const Duration(minutes: 5))), '5 dk önce');
-      expect(NotBicim.zaman(simdi.subtract(const Duration(days: 1, hours: 1))), 'dün');
+      expect(NotBicim.zaman(simdi.subtract(const Duration(days: 1))), 'dün');
       expect(NotBicim.zaman(simdi.subtract(const Duration(days: 3))), '3 gün önce');
     });
 
@@ -70,7 +71,7 @@ void main() {
 
     testWidgets('fiyat, puan, sayfa ve satıcı görünür', (t) async {
       await kur(t, NotKarti(not: not(), onTap: () {}));
-      expect(find.text('₺1.250'), findsOneWidget);
+      expect(find.text('1.250 ₺'), findsOneWidget);
       expect(find.text('4,6'), findsOneWidget);
       expect(find.text('1,2B'), findsOneWidget);
       expect(find.text('24 sf'), findsOneWidget);

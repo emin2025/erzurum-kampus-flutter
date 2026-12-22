@@ -1,3 +1,4 @@
+import 'package:erzurum_kampus/core/sayfa_yonlendirici.dart';
 import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/not_detay_ekrani.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/not_talepleri_ekrani.dart';
@@ -76,10 +77,17 @@ class NotificationService {
     });
   }
 
+  /// Bildirim izni şu an verilmiş mi?
+  bool get izinVar => OneSignal.Notifications.permission;
+
+  /// Telefonun izin penceresi gösterilebilir mi? Daha önce reddedildiyse izin
+  /// yalnızca telefonun ayarlarından açılır.
+  Future<bool> izinSorulabilir() => OneSignal.Notifications.canRequest();
+
   /// Sistem izin penceresini gösterir; daha önce sorulduysa (reddedildiyse)
   /// false döner, çağıran yumuşak bir hatırlatma gösterebilir.
   Future<bool> izinIste() async {
-    if (OneSignal.Notifications.permission) return true;
+    if (izinVar) return true;
     if (!await OneSignal.Notifications.canRequest()) return false;
     return OneSignal.Notifications.requestPermission(true);
   }
@@ -102,19 +110,21 @@ class NotificationService {
   // ══════════════════════════════════════════════════════════════════════════
 
   void _openPostDetail(String postId) {
-    navigatorKey.currentState?.push(MaterialPageRoute(
-      builder: (_) => PostDetailScreen(postId: postId),
-    ));
+    SayfaYonlendirici.ac((nav) => nav.push(MaterialPageRoute(
+          builder: (_) => PostDetailScreen(postId: postId),
+        )));
   }
 
   /// Notu açar; satıcıya gelen talep bildiriminde doğrudan talepler listesi.
   /// Not silinmişse ya da erişim yoksa ekranlar bunu kendileri anlatır.
   void _notuAc(String noteId, {required bool talepler}) {
-    if (FirebaseAuth.instance.currentUser == null) return;
-    navigatorKey.currentState?.push(MaterialPageRoute(
-      builder: (_) => talepler
-          ? NotTalepleriEkrani(notId: noteId)
-          : NotDetayEkrani(notId: noteId),
-    ));
+    SayfaYonlendirici.ac((nav) {
+      if (FirebaseAuth.instance.currentUser == null) return;
+      nav.push(MaterialPageRoute(
+        builder: (_) => talepler
+            ? NotTalepleriEkrani(notId: noteId)
+            : NotDetayEkrani(notId: noteId),
+      ));
+    });
   }
 }

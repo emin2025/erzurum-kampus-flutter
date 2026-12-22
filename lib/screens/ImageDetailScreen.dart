@@ -1,9 +1,21 @@
-// ══════════════════════════════════════════════════════════════════════════════
-//  ImageDetailScreen — Çift Tıklama Destekli Modern Resim Galerisi
-// ══════════════════════════════════════════════════════════════════════════════
+import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:erzurum_kampus/widgets/yakinlasan_gorsel.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Tam ekran görsel açıcı
+//
+//  İlan fotoğrafları, sohbet fotoğrafları, profil fotoğrafı ve not sayfaları
+//  aynı ekranda açılır:
+//   • yana kaydır → sonraki görsel (yakınlaşmışken kapanır)
+//   • iki parmak ya da çift dokunuş → yakınlaş
+//   • aşağı ya da yukarı it → kapat
+//   • bir kez dokun → üst çubuğu gizle / göster
+// ─────────────────────────────────────────────────────────────────────────────
 
 class ImageDetailScreen extends StatefulWidget {
   const ImageDetailScreen({
@@ -11,6 +23,8 @@ class ImageDetailScreen extends StatefulWidget {
     required this.imageUrls,
     this.onizlemeUrls = const [],
     this.initialIndex = 0,
+    this.baslik = '',
+    this.sonSayfa,
   });
 
   final List<String> imageUrls;
@@ -19,141 +33,256 @@ class ImageDetailScreen extends StatefulWidget {
   /// (akışta zaten indirildikleri için anında açılır).
   final List<String> onizlemeUrls;
   final int initialIndex;
+  final String baslik;
+
+  /// Görsellerin sonuna eklenen sayfa (örneğin "12 sayfa daha var").
+  final Widget? sonSayfa;
+
+  /// Altındaki sayfa görünür kalacak biçimde açar; aşağı itince fotoğraf
+  /// sayfanın üstünden kayıp gider.
+  static Future<void> ac(
+    BuildContext context, {
+    required List<String> imageUrls,
+    List<String> onizlemeUrls = const [],
+    int initialIndex = 0,
+    String baslik = '',
+    Widget? sonSayfa,
+  }) {
+    if (imageUrls.isEmpty && sonSayfa == null) return Future.value();
+    return Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: false,
+        transitionDuration: const Duration(milliseconds: 220),
+        reverseTransitionDuration: const Duration(milliseconds: 160),
+        pageBuilder: (_, _, _) => ImageDetailScreen(
+          imageUrls: imageUrls,
+          onizlemeUrls: onizlemeUrls,
+          initialIndex: initialIndex,
+          baslik: baslik,
+          sonSayfa: sonSayfa,
+        ),
+        transitionsBuilder: (_, animasyon, _, child) => FadeTransition(
+          opacity: CurvedAnimation(parent: animasyon, curve: Curves.easeOut),
+          child: child,
+        ),
+      ),
+    );
+  }
 
   @override
   State<ImageDetailScreen> createState() => _ImageDetailScreenState();
 }
 
-class _ImageDetailScreenState extends State<ImageDetailScreen> {
-  late final PageController _controller;
-  late int _current;
+class _ImageDetailScreenState extends State<ImageDetailScreen>
+    with SingleTickerProviderStateMixin {
+  late int _aktif =
+      widget.initialIndex.clamp(0, math.max(0, _toplam - 1)).toInt();
+  late final PageController _sayfalar = PageController(initialPage: _aktif);
+
+  /// Aşağı/yukarı itme mesafesi. Kaydırırken yalnızca konum ve zemin değişsin,
+  /// sayfa yeniden kurulmasın diye ayrı tutulur.
+  final _itme = ValueNotifier<double>(0);
+  late final AnimationController _geriDonus;
+  double _baslangicItmesi = 0;
+
+  bool _cubuk = true;
+  bool _yakin = false;
+
+  int get _toplam =>
+      widget.imageUrls.length + (widget.sonSayfa == null ? 0 : 1);
 
   @override
   void initState() {
     super.initState();
-    _current = widget.initialIndex;
-    _controller = PageController(initialPage: widget.initialIndex);
+    // Burada kurulmalı: fotoğraf hiç itilmeden kapatılırsa denetleyici ilk
+    // kez dispose sırasında doğmaya çalışır ve hata verir.
+    _geriDonus = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+    )..addListener(() => _itme.value = _baslangicItmesi *
+        (1 - Curves.easeOutCubic.transform(_geriDonus.value)));
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _geriDonus.dispose();
+    _itme.dispose();
+    _sayfalar.dispose();
     super.dispose();
+  }
+
+  void _itildi(DragUpdateDetails d) {
+    _geriDonus.stop();
+    _itme.value += d.primaryDelta ?? 0;
+  }
+
+  void _birakildi(DragEndDetails d) {
+    final hiz = (d.primaryVelocity ?? 0).abs();
+    if (_itme.value.abs() > 110 || (hiz > 700 && _itme.value.abs() > 24)) {
+      Navigator.maybePop(context);
+      return;
+    }
+    _baslangicItmesi = _itme.value;
+    _geriDonus.forward(from: 0);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        backgroundColor: Colors.black.withOpacity(0.4), // Şeffaf üst bar
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: Text(
-          '${_current + 1} / ${widget.imageUrls.length}',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.5,
-          ),
-        ),
-        centerTitle: true,
-        leading: IconButton(
-          icon: const Icon(Icons.close_rounded, size: 28),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
-      body: PageView.builder(
-        controller: _controller,
-        itemCount: widget.imageUrls.length,
-        onPageChanged: (i) => setState(() => _current = i),
-        itemBuilder: (context, index) {
-          final url = widget.imageUrls[index];
-          // Her bir resim için kendi zoom mantığını yöneten alt widget'ı çağırıyoruz
-          final onizleme = index < widget.onizlemeUrls.length
-              ? widget.onizlemeUrls[index]
-              : null;
-          return _ZoomableImage(url: url, onizleme: onizleme);
+    final galeri = GestureDetector(
+      onTap: () => setState(() => _cubuk = !_cubuk),
+      onVerticalDragUpdate: _yakin ? null : _itildi,
+      onVerticalDragEnd: _yakin ? null : _birakildi,
+      child: PageView.builder(
+        controller: _sayfalar,
+        physics: _yakin ? const NeverScrollableScrollPhysics() : null,
+        itemCount: _toplam,
+        onPageChanged: (i) => setState(() => _aktif = i),
+        itemBuilder: (_, i) {
+          if (i >= widget.imageUrls.length) return widget.sonSayfa!;
+          return YakinlasanGorsel(
+            key: ValueKey(i),
+            yakinlik: (v) {
+              if (mounted && i == _aktif) setState(() => _yakin = v);
+            },
+            child: _Gorsel(
+              url: widget.imageUrls[i],
+              onizleme: i < widget.onizlemeUrls.length
+                  ? widget.onizlemeUrls[i]
+                  : null,
+            ),
+          );
         },
       ),
     );
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ValueListenableBuilder<double>(
+              valueListenable: _itme,
+              builder: (_, itme, child) => ColoredBox(
+                color: Colors.black.withValues(
+                  alpha: (1 - itme.abs() / 420).clamp(0.35, 1.0),
+                ),
+                child: Transform.translate(offset: Offset(0, itme), child: child),
+              ),
+              child: galeri,
+            ),
+            Align(
+              alignment: Alignment.topCenter,
+              child: IgnorePointer(
+                ignoring: !_cubuk,
+                child: AnimatedOpacity(
+                  opacity: _cubuk ? 1 : 0,
+                  duration: const Duration(milliseconds: 160),
+                  child: _UstCubuk(
+                    baslik: widget.baslik,
+                    sayac: _toplam > 1 ? '${_aktif + 1} / $_toplam' : null,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
-// ── Çift Tıklama ve Animasyonlu Zoom Mantığı ──
-class _ZoomableImage extends StatefulWidget {
+class _UstCubuk extends StatelessWidget {
+  const _UstCubuk({required this.baslik, required this.sayac});
+  final String baslik;
+  final String? sayac;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+          6, MediaQuery.paddingOf(context).top + 4, 16, 20),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.black.withValues(alpha: 0.6), Colors.transparent],
+        ),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: 'Kapat',
+            onPressed: () => Navigator.maybePop(context),
+            icon: const Icon(Icons.close_rounded, color: Colors.white, size: 26),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              baslik,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (sayac != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                sayac!,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  height: 1.1,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Gorsel extends StatefulWidget {
+  const _Gorsel({required this.url, this.onizleme});
   final String url;
   final String? onizleme;
-  const _ZoomableImage({required this.url, this.onizleme});
 
   @override
-  State<_ZoomableImage> createState() => _ZoomableImageState();
+  State<_Gorsel> createState() => _GorselState();
 }
 
-class _ZoomableImageState extends State<_ZoomableImage> with SingleTickerProviderStateMixin {
-  late TransformationController _transformationController;
-  late AnimationController _animationController;
-  Animation<Matrix4>? _animation;
-  TapDownDetails? _doubleTapDetails;
+class _GorselState extends State<_Gorsel> {
+  /// "Yeniden dene"ye basıldıkça artar; görsel baştan istenir.
+  int _deneme = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    _transformationController = TransformationController();
-    // Yağ gibi kayan 300 milisaniyelik zoom animasyonu
-    _animationController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300), 
-    )..addListener(() {
-        _transformationController.value = _animation!.value;
-      });
-  }
-
-  @override
-  void dispose() {
-    _transformationController.dispose();
-    _animationController.dispose();
-    super.dispose();
-  }
-
-  // Kullanıcının nereye dokunduğunu x,y koordinatı olarak kaydeder
-  void _handleDoubleTapDown(TapDownDetails details) {
-    _doubleTapDetails = details;
-  }
-
-  // Çift tıklanınca çalışacak matematiksel zoom işlemi
-  void _handleDoubleTap() {
-    if (_doubleTapDetails == null) return;
-
-    final position = _doubleTapDetails!.localPosition;
-    
-    // Eğer resim zaten yakınlaştırılmış durumdaysa, orijinal boyuta (1x) geri dön
-    final isZoomedIn = _transformationController.value.getMaxScaleOnAxis() > 1.0;
-    
-    final endMatrix = isZoomedIn
-        ? Matrix4.identity() // Geri uzaklaştır
-        : (Matrix4.identity()
-          ..translate(-position.dx * 2, -position.dy * 2) // Tam tıklanan noktayı merkeze al
-          ..scale(3.0)); // O noktaya 3 kat yakınlaş
-
-    _animation = Matrix4Tween(
-      begin: _transformationController.value,
-      end: endMatrix,
-    ).animate(CurveTween(curve: Curves.easeOutCubic).animate(_animationController));
-
-    _animationController.forward(from: 0);
+  Future<void> _yenidenDene() async {
+    await CachedNetworkImage.evictFromCache(widget.url);
+    if (mounted) setState(() => _deneme++);
   }
 
   /// Asıl fotoğraf inerken: hafif sürüm (varsa) ve üstünde küçük bir gösterge.
-  Widget _onizleme() {
-    const gosterge = Center(
-      child: CircularProgressIndicator(color: Colors.white54),
+  Widget _bekleme() {
+    const gosterge = SizedBox.square(
+      dimension: 24,
+      child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white70),
     );
     final onizleme = widget.onizleme;
-    if (onizleme == null || onizleme == widget.url || !onizleme.startsWith('http')) {
-      return gosterge;
+    if (onizleme == null ||
+        onizleme == widget.url ||
+        !onizleme.startsWith('http')) {
+      return const Center(child: gosterge);
     }
     return Stack(
       fit: StackFit.expand,
@@ -170,50 +299,51 @@ class _ZoomableImageState extends State<_ZoomableImage> with SingleTickerProvide
           alignment: Alignment.bottomCenter,
           child: Padding(
             padding: EdgeInsets.only(bottom: 48),
-            child: SizedBox.square(
-              dimension: 22,
-              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
-            ),
+            child: gosterge,
           ),
         ),
       ],
     );
   }
 
+  Widget _acilamadi() => Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.broken_image_outlined,
+                color: Colors.white54, size: 44),
+            const SizedBox(height: 10),
+            const Text(
+              'Görsel açılamadı',
+              style: TextStyle(color: Colors.white70, fontSize: 14.5),
+            ),
+            const SizedBox(height: 6),
+            TextButton.icon(
+              onPressed: () => unawaited(_yenidenDene()),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                minimumSize: const Size(0, 44),
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Tekrar Dene'),
+            ),
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onDoubleTapDown: _handleDoubleTapDown,
-      onDoubleTap: _handleDoubleTap,
-      child: InteractiveViewer(
-        transformationController: _transformationController,
-        minScale: 1.0,
-        maxScale: 4.0, // Kullanıcı iki parmağıyla 4 kata kadar yakınlaştırabilir
-        panEnabled: true, // Sağa sola ve yukarı aşağı kaydırma
-        child: Center(
-          child: widget.url.startsWith('http')
-              ? CachedNetworkImage(
-                  imageUrl   : widget.url,
-                  fit        : BoxFit.contain,
-                  // Telefon fotoğrafları 50 megapiksele kadar çıkabiliyor;
-                  // tam çözülse yüzlerce MB bellek ister. 4 kat yakınlaştırmaya
-                  // yetecek genişlikte çözülür.
-                  memCacheWidth: 2048,
-                  fadeInDuration: const Duration(milliseconds: 150),
-                  placeholder: (_, _) => _onizleme(),
-                  errorWidget: (_, _, _) => const Icon(
-                    Icons.broken_image_outlined,
-                    color: Colors.white30,
-                    size : 64,
-                  ),
-                )
-              : const Icon(
-                  Icons.image_outlined,
-                  color: Colors.white30,
-                  size : 64,
-                ),
-        ),
-      ),
+    if (!widget.url.startsWith('http')) return _acilamadi();
+    return CachedNetworkImage(
+      key: ValueKey(_deneme),
+      imageUrl: widget.url,
+      fit: BoxFit.contain,
+      // Telefon fotoğrafları 50 megapiksele kadar çıkabiliyor; tam çözülse
+      // yüzlerce MB bellek ister. Yakınlaştırmaya yetecek genişlikte çözülür.
+      memCacheWidth: 2048,
+      fadeInDuration: const Duration(milliseconds: 150),
+      placeholder: (_, _) => _bekleme(),
+      errorWidget: (_, _, _) => _acilamadi(),
     );
   }
 }

@@ -4,6 +4,8 @@
 // bu dosyada tanımlanır; başka hiçbir yerde tekrarlanmaz.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import 'package:flutter/material.dart';
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  PAYLAŞIM TÜRÜ  (NewPostScreen._PostType ile eşleşir)
 // ══════════════════════════════════════════════════════════════════════════════
@@ -130,25 +132,31 @@ abstract final class FilterData {
     'Sadece Öğrenciler',
   ];
 
-  /// Eşya durumu etiketleri — NewPostScreen._conditionLabels ile birebir eşleşir.
-  /// Emoji'li versiyonu gösterim için, saf metin versiyonu Firestore için.
-  static const List<String> esyaDurumlariRaw = [
-    'Sıfır',
-    'İyi',
-    'Orta',
-    'Hasarlı',
-  ];
-
-  static const Map<String, String> esyaDurumuEmoji = {
-    'Sıfır':  '🌟 Sıfır',
-    'İyi':    '✅ İyi',
-    'Orta':   '🔶 Orta',
-    'Hasarlı':'🔴 Hasarlı',
-  };
-
   /// FilterBottomSheet'in paylasimTuru'na göre doğru kategori listesini döner.
   static Map<String, List<String>> kategorilerForTur(String paylasimTuru) =>
       AppCategories.forPostType(paylasimTuru);
+}
+
+/// İkinci el eşyanın durumu. [deger] ilanın 'esyaDurumu' alanına yazılır;
+/// simge ve renk ilan verme, filtre ve ilan ekranlarında ortaktır.
+enum EsyaDurumu {
+  sifir('Sıfır', Icons.auto_awesome_rounded, Color(0xFF6366F1)),
+  iyi('İyi', Icons.thumb_up_alt_rounded, Color(0xFF059669)),
+  orta('Orta', Icons.contrast_rounded, Color(0xFFD97706)),
+  hasarli('Hasarlı', Icons.handyman_rounded, Color(0xFFDC2626));
+
+  const EsyaDurumu(this.deger, this.ikon, this.renk);
+
+  final String deger;
+  final IconData ikon;
+  final Color renk;
+
+  static EsyaDurumu? bul(String? deger) {
+    for (final d in values) {
+      if (d.deger == deger) return d;
+    }
+    return null;
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

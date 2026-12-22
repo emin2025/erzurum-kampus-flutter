@@ -1,15 +1,20 @@
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
+import 'package:erzurum_kampus/core/sayfa_yonlendirici.dart';
 import 'package:erzurum_kampus/core/yonetici.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/NotificationService.dart';
 import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
 import 'package:erzurum_kampus/giris/ekranlar/giris_ekrani.dart';
+import 'package:erzurum_kampus/giris/giris_servisi.dart';
 import 'package:erzurum_kampus/notlar/ekranlar/notlar_ekrani.dart';
+import 'package:erzurum_kampus/services/aktif_sohbet.dart';
 import 'package:erzurum_kampus/services/hesap_silme_service.dart';
 import 'package:erzurum_kampus/services/kullanici_profil_senkron.dart';
 import 'package:erzurum_kampus/services/legal_service.dart';
+import 'package:erzurum_kampus/services/oturum_servisi.dart';
+import 'package:erzurum_kampus/services/sohbet_temizleyici.dart';
 import 'package:erzurum_kampus/services/theme_service.dart';
 import 'package:erzurum_kampus/theme/app_theme.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
@@ -17,8 +22,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'firebase_options.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
@@ -28,6 +33,12 @@ void main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
+
+  // İnternet kesilince yükleme varsayılan on dakika boyunca sessizce
+  // denenmesin; kullanıcı kısa sürede haberdar olup yeniden denesin.
+  FirebaseStorage.instance
+    ..setMaxUploadRetryTime(const Duration(seconds: 75))
+    ..setMaxOperationRetryTime(const Duration(seconds: 20));
 
   // Reklam SDK'sı burada beklenmez: ilk reklam alanı onu başlatır
   // (bkz. ReklamSdk). Kalan hazırlıklar birbirinden bağımsız, birlikte yürür.
@@ -47,17 +58,29 @@ void main() async {
   // Bilgilendirme bildirimleri (KampusToast) her ekranın üstünde, sayfa
   // kapansa bile görünebilsin diye kök navigator'a bağlanır.
   KampusToast.navigatorKey = NotificationService.navigatorKey;
-
-  await NotificationService.instance.initialize();
+  SayfaYonlendirici.navigatorKey = NotificationService.navigatorKey;
 
   // Chat bildirimine tıklanınca ilgili ChatScreen'e yönlendir.
   NotificationService.registerChatCallback((senderUserId) {
-    NotificationService.navigatorKey.currentState?.push(
-      MaterialPageRoute(
-        builder: (_) => ChatScreen(hedefUserId: senderUserId),
-      ),
-    );
+    SayfaYonlendirici.ac((nav) {
+      final benim = FirebaseAuth.instance.currentUser?.uid;
+      // O sohbet zaten ekrandaysa üstüne ikincisi açılmaz.
+      if (benim != null &&
+          AktifSohbet.simdiki ==
+              SohbetTemizleyici.sohbetKimligi(benim, senderUserId)) {
+        return;
+      }
+      nav.push(
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(hedefUserId: senderUserId),
+        ),
+      );
+    });
   });
+
+  // Tıklama dinleyicisi burada kurulur; uygulamayı açan bildirim hemen
+  // iletilebildiği için sohbet yönlendirmesi önceden hazır olmalı.
+  await NotificationService.instance.initialize();
 
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
@@ -110,7 +133,9 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
       // animasyonun ortasında açılan pencere akışı keser.
       Future.delayed(const Duration(milliseconds: 3800), () {
         final ctx = NotificationService.navigatorKey.currentContext;
-        if (ctx != null) AdConsentService.instance.askOnceIfNeeded(ctx);
+        if (ctx != null && ctx.mounted) {
+          AdConsentService.instance.askOnceIfNeeded(ctx);
+        }
       });
     });
   }
@@ -125,25 +150,38 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) return;
-    final online = state == AppLifecycleState.resumed;
-    _setOnline(uid, online);
+    final k = FirebaseAuth.instance.currentUser;
+    if (k == null || !GirisServisi.oturumGecerli(k)) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        OturumServisi.cevrimiciYaz(k.uid, true);
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        OturumServisi.cevrimiciYaz(k.uid, false);
+      case AppLifecycleState.inactive:
+        // Bildirim çubuğu çekildi ya da bir izin penceresi açıldı: kişi hâlâ
+        // uygulamada; boşuna yazma yapılmaz.
+        break;
+    }
   }
 
   void _initPresence() {
     _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+      // Doğrulanmamış e-posta hesabı yalnızca kod/bağlantı göndermek için
+      // birkaç saniyeliğine açılır; uygulamaya girmiş sayılmaz.
+      if (user != null && !GirisServisi.oturumGecerli(user)) return;
       if (user != null) {
         _currentUid = user.uid;
-        _setOnline(user.uid, true);
+        OturumServisi.cevrimiciYaz(user.uid, true);
         // tamAd / adAnahtar alanlarını doğrula (kayıp eşya eşleştirmesi için)
         unawaited(KullaniciProfilSenkron.senkronEt(user.uid));
         _arsivTemizliginiPlanla(user.uid);
       } else if (_currentUid != null) {
-        // Kullanıcı çıkış yaptı — offline yap
-        _setOnline(_currentUid!, false);
+        // Oturum kapandı. Çevrimdışı bilgisi çıkıştan ÖNCE yazılır
+        // (OturumServisi.cikisYap); burada artık yetki yoktur.
         _currentUid = null;
-        KullaniciProfilSenkron.sifirla();
+        OturumServisi.unut();
       }
     });
   }
@@ -165,20 +203,11 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
     });
   }
 
-  void _setOnline(String uid, bool online) {
-    FirebaseFirestore.instance.collection('users').doc(uid).update({
-      'isOnline': online,
-      'lastSeen': FieldValue.serverTimestamp(),
-    }).catchError((_) {});
-  }
-
   void _initDeepLinks() {
     _appLinks = AppLinks();
 
-    _appLinks.getInitialLink().then((uri) {
-      if (uri != null) _ilanaYonlendir(uri);
-    });
-
+    // Uygulamayı açan ilk bağlantı da bu akıştan gelir; ayrıca
+    // getInitialLink() okunursa aynı sayfa iki kez açılır.
     _linkSubscription = _appLinks.uriLinkStream.listen((uri) {
       _ilanaYonlendir(uri);
     }, onError: (err) {
@@ -194,9 +223,11 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
     if (isPost) {
       final String? postId = uri.queryParameters['postId'];
       if (postId != null && postId.isNotEmpty) {
-        NotificationService.navigatorKey.currentState?.push(
-          MaterialPageRoute(
-            builder: (context) => PostDetailScreen(postId: postId),
+        SayfaYonlendirici.ac(
+          (nav) => nav.push(
+            MaterialPageRoute(
+              builder: (context) => PostDetailScreen(postId: postId),
+            ),
           ),
         );
       }
@@ -209,13 +240,13 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
   }
 
   void _notaYonlendir(String noteId) =>
-      notuKimliktenAc(NotificationService.navigatorKey.currentState, noteId);
+      SayfaYonlendirici.ac((nav) => notuKimliktenAc(nav, noteId));
 
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeService.instance,
-      builder: (_, themeMode, __) {
+      builder: (_, themeMode, _) {
         return MaterialApp(
           navigatorKey: NotificationService.navigatorKey,
           title: 'Erzurum Kampüs',
@@ -224,6 +255,13 @@ class _ErzurumKampusAppState extends State<ErzurumKampusApp>
           darkTheme: AppTheme.dark,
           // Sistem karanlık modu devre dışı — sadece uygulama içi toggle çalışır
           themeMode: themeMode,
+          // Yazı boyutu ayarına uyulur; kartlardaki tek satırlık bilgiler
+          // taşmasın diye en fazla %35 büyür.
+          builder: (_, child) => MediaQuery.withClampedTextScaling(
+            minScaleFactor: 0.85,
+            maxScaleFactor: 1.35,
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: const GirisEkrani(acilis: true),
         );
       },

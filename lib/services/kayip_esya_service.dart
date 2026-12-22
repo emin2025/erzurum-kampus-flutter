@@ -32,8 +32,8 @@ class KayipEsyaSonucu {
 }
 
 class KayipEsyaService {
-  KayipEsyaService._();
-  static final KayipEsyaService instance = KayipEsyaService._();
+  KayipEsyaService({FirebaseFirestore? db}) : _dbOzel = db;
+  static final KayipEsyaService instance = KayipEsyaService();
 
   /// Mesajları gönderen "Erzurum Kampüs" destek hesabı.
   static const adminUid = 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
@@ -41,7 +41,8 @@ class KayipEsyaService {
   /// Yaygın isimlerde gereksiz bildirim yağmurunu önlemek için üst sınır.
   static const _enFazlaEslesme = 5;
 
-  final _db = FirebaseFirestore.instance;
+  final FirebaseFirestore? _dbOzel;
+  FirebaseFirestore get _db => _dbOzel ?? FirebaseFirestore.instance;
 
   /// Yeni kayıp eşya ilanından sonra çağrılır.
   ///

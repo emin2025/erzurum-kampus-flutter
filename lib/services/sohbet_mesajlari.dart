@@ -28,15 +28,27 @@ class SohbetMesajlari extends ChangeNotifier {
 
   bool _kapandi = false;
   bool _ilkYukleme = true;
+  bool _onbellekten = true;
   bool _eskilerYukleniyor = false;
-  bool _dahaVar = true;
+  bool _basaUlasildi = false;
+  Object? _eskilerHatasi;
   Object? _hata;
 
   /// Mesajlar, en yenisi başta (ters çevrilmiş liste için hazır).
   List<MesajBelgesi> get mesajlar => _liste;
   bool get ilkYukleme => _ilkYukleme;
+
+  /// Eldeki liste telefondaki kopya: sunucuya henüz bağlanılamadı ya da
+  /// bağlantı koptu.
+  bool get onbellekten => _onbellekten;
   bool get eskilerYukleniyor => _eskilerYukleniyor;
-  bool get dahaVar => _dahaVar;
+
+  /// Sohbetin başına kadar gelinmediyse `true`.
+  bool get dahaVar => !_basaUlasildi;
+
+  /// Daha eski mesajlar okunamadı; [eskileriYukle] yeniden denenene kadar
+  /// kaydırınca kendiliğinden istek yapılmaz.
+  Object? get eskilerHatasi => _eskilerHatasi;
   Object? get hata => _hata;
 
   Query<Map<String, dynamic>> get _sorgu =>
@@ -44,44 +56,75 @@ class SohbetMesajlari extends ChangeNotifier {
 
   void baslat() {
     if (_abonelik != null || _kapandi) return;
-    _abonelik = _sorgu.limit(pencere).snapshots().listen(
-      _geldi,
-      onError: (Object e) {
-        debugPrint('Mesajlar dinlenemedi: $e');
-        _hata = e;
-        _ilkYukleme = false;
-        if (!_kapandi) notifyListeners();
-      },
-    );
+    // Üst veri değişimleri de dinlenir (ek okuma sayılmaz): gönderilen mesaj
+    // sunucuya ulaştı mı, bağlantı var mı bilinir.
+    _abonelik = _sorgu
+        .limit(pencere)
+        .snapshots(includeMetadataChanges: true)
+        .listen(
+          _geldi,
+          onError: (Object e) {
+            debugPrint('Mesajlar dinlenemedi: $e');
+            _hata = e;
+            _ilkYukleme = false;
+            if (!_kapandi) notifyListeners();
+          },
+        );
+  }
+
+  /// Dinleme hata verip durduysa baştan başlatır.
+  void tekrarDene() {
+    if (_kapandi) return;
+    _abonelik?.cancel();
+    _abonelik = null;
+    _hata = null;
+    _ilkYukleme = _liste.isEmpty;
+    notifyListeners();
+    baslat();
   }
 
   void _geldi(QuerySnapshot<Map<String, dynamic>> snap) {
     if (_kapandi) return;
     final yeni = snap.docs;
-    if (_ilkYukleme) {
-      _dahaVar = yeni.length >= pencere;
-    } else {
+    final dolu = yeni.length >= pencere;
+    final yeniIdler = {for (final d in yeni) d.id};
+
+    if (_canli.isNotEmpty &&
+        dolu &&
+        !_canli.any((d) => yeniIdler.contains(d.id))) {
+      // Yeni pencere eldekilere hiç değmiyor (telefondaki eski kopyadan sonra
+      // onlarca yeni mesaj geldi): arada okunmamış mesajlar var. Eldekiler
+      // bırakılır, yukarı kaydırınca sırayla yeniden okunur.
+      _eskiler = {};
+      _basaUlasildi = false;
+      _eskilerHatasi = null;
+    } else if (dolu) {
       // Yeni mesaj gelince pencereden düşen eski mesajlar kaybolmasın.
-      final dolu = yeni.length >= pencere;
-      final enEski = yeni.isEmpty ? null : _zaman(yeni.last);
+      final enEski = _zaman(yeni.last);
       final kayanlar = [
-        for (final c in snap.docChanges)
-          if (c.type == DocumentChangeType.removed &&
-              dolu &&
+        for (final d in _canli)
+          if (!yeniIdler.contains(d.id) &&
               enEski != null &&
-              (_zaman(c.doc) ?? 0) <= enEski)
-            c,
-      ]..sort((a, b) => a.oldIndex.compareTo(b.oldIndex));
+              (_zaman(d) ?? 0) <= enEski)
+            d,
+      ];
       if (kayanlar.isNotEmpty) {
         _eskiler = {
-          for (final c in kayanlar) c.doc.id: c.doc,
+          for (final d in kayanlar) d.id: d,
           for (final e in _eskiler.entries)
-            if (!kayanlar.any((c) => c.doc.id == e.key)) e.key: e.value,
+            if (!kayanlar.any((d) => d.id == e.key)) e.key: e.value,
         };
-        _dahaVar = true;
       }
+      // En eski mesaj değişmediyse "başa ulaşıldı" bilgisi hâlâ doğrudur.
+      if (_eskiler.isEmpty && _canli.lastOrNull?.id != yeni.last.id) {
+        _basaUlasildi = false;
+      }
+    } else if (!snap.metadata.isFromCache) {
+      _basaUlasildi = true; // sohbetin tamamı pencereye sığıyor
     }
+
     _canli = yeni;
+    _onbellekten = snap.metadata.isFromCache;
     _hata = null;
     _ilkYukleme = false;
     _guncelle();
@@ -89,15 +132,13 @@ class SohbetMesajlari extends ChangeNotifier {
 
   /// Daha eski mesajları okur (yukarı kaydırınca).
   Future<void> eskileriYukle() async {
-    if (_kapandi || _ilkYukleme || _eskilerYukleniyor || !_dahaVar) return;
+    if (_kapandi || _ilkYukleme || _eskilerYukleniyor || _basaUlasildi) return;
     final imlec = _eskiler.isNotEmpty
         ? _eskiler.values.last
         : (_canli.isEmpty ? null : _canli.last);
-    if (imlec == null) {
-      _dahaVar = false;
-      return;
-    }
+    if (imlec == null) return;
     _eskilerYukleniyor = true;
+    _eskilerHatasi = null;
     notifyListeners();
     try {
       final snap = await _sorgu.startAfterDocument(imlec).limit(sayfa).get();
@@ -106,9 +147,17 @@ class SohbetMesajlari extends ChangeNotifier {
       for (final d in snap.docs) {
         if (!canlidakiler.contains(d.id)) _eskiler[d.id] = d;
       }
-      _dahaVar = snap.docs.length == sayfa;
+      if (snap.docs.length < sayfa) {
+        // Bağlantı yokken telefondaki kopya biter; sohbetin başı sanılmasın.
+        if (snap.metadata.isFromCache) {
+          _eskilerHatasi = TimeoutException('Eski mesajlar okunamadı');
+        } else {
+          _basaUlasildi = true;
+        }
+      }
     } catch (e) {
       debugPrint('Eski mesajlar okunamadı: $e');
+      _eskilerHatasi = e;
     } finally {
       _eskilerYukleniyor = false;
       if (!_kapandi) _guncelle();
@@ -120,8 +169,16 @@ class SohbetMesajlari extends ChangeNotifier {
   Future<void> tazele(DocumentReference<Object?> ref) async {
     if (!_eskiler.containsKey(ref.id)) return;
     try {
-      final d = await _mesajlar.doc(ref.id).get();
-      if (_kapandi || !d.exists) return;
+      final belge = _mesajlar.doc(ref.id);
+      MesajBelgesi d;
+      try {
+        // Az önceki yazma telefondaki kopyaya hemen işlenir; cevabı beklemeden
+        // görünsün.
+        d = await belge.get(const GetOptions(source: Source.cache));
+      } catch (_) {
+        d = await belge.get();
+      }
+      if (_kapandi || !d.exists || !_eskiler.containsKey(ref.id)) return;
       _eskiler[ref.id] = d;
       _guncelle();
     } catch (e) {
@@ -136,7 +193,8 @@ class SohbetMesajlari extends ChangeNotifier {
     super.dispose();
   }
 
-  static int? _zaman(MesajBelgesi d) => (d.data()?['timestamp'] as num?)?.toInt();
+  static int? _zaman(MesajBelgesi d) =>
+      (d.data()?['timestamp'] as num?)?.toInt();
 
   void _guncelle() {
     final canlidakiler = {for (final d in _canli) d.id};

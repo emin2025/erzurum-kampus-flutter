@@ -1,8 +1,12 @@
 import 'dart:io';
 
 import 'package:erzurum_kampus/core/dostca_hata.dart';
+import 'package:erzurum_kampus/core/turkce.dart';
+import 'package:erzurum_kampus/screens/notes/NoteRequestModel.dart';
 import 'package:erzurum_kampus/screens/notes/NoteRequestService.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/esit_yazi.dart';
+import 'package:erzurum_kampus/widgets/form_denetimi.dart';
 import 'package:erzurum_kampus/widgets/kampus_ipucu.dart';
 import 'package:erzurum_kampus/widgets/kampus_toast.dart';
 import 'package:erzurum_kampus/widgets/kampus_ton.dart';
@@ -20,13 +24,12 @@ import '../not_yukleyici.dart';
 import 'not_detay_ekrani.dart';
 
 /// Not paylaşma sihirbazı: Tür → Dosyalar → Bilgiler → Yayınla.
-/// [talepId] verilirse bir not isteği karşılanıyordur; yayınlanınca
-/// isteyen kişiye haber gider.
+/// [istek] verilirse bir not isteği karşılanıyordur: bilgiler hazır gelir,
+/// yayınlanınca isteyen kişiye haber gider.
 class NotPaylasEkrani extends StatefulWidget {
-  const NotPaylasEkrani({super.key, this.talepId, this.talepDersAdi});
+  const NotPaylasEkrani({super.key, this.istek});
 
-  final String? talepId;
-  final String? talepDersAdi;
+  final NoteRequest? istek;
 
   @override
   State<NotPaylasEkrani> createState() => _NotPaylasEkraniState();
@@ -40,13 +43,27 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
   bool _geriGidiyor = false;
 
   final _t = NotTaslagi();
-  late final NotBilgileri _b = NotBilgileri(ders: widget.talepDersAdi ?? '');
+  late final NotBilgileri _b = NotBilgileri(
+    baslik: _ilkBaslik,
+    ders: widget.istek?.dersAdi ?? '',
+    bolum: widget.istek?.bolum ?? '',
+    donem: widget.istek?.donem ?? '',
+  );
+
+  /// İsteğe göre başlık önerisi: "Fizik I vize notları".
+  late final String _ilkBaslik = switch (widget.istek) {
+    null => '',
+    NoteRequest(sinavTipi: 'Genel', :final dersAdi) => '$dersAdi notları',
+    NoteRequest(:final sinavTipi, :final dersAdi) =>
+      '$dersAdi ${Turkce.kucuk(sinavTipi)} notları',
+  };
   final _bilgiFormu = GlobalKey<FormState>();
   final _yayinFormu = GlobalKey<FormState>();
   final _secici = ImagePicker();
   bool _onay = false;
 
   int? _pdfSayfa;
+  int _pdfBoyut = 0;
   bool _pdfSayiliyor = false;
 
   NotYukleyici? _yukleyici;
@@ -82,7 +99,7 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
       _t.fotograflar.isNotEmpty ||
       _t.onizlemeler.isNotEmpty ||
       _t.kapak != null ||
-      _b.baslik.text.trim().isNotEmpty ||
+      _b.baslik.text != _ilkBaslik ||
       _b.aciklama.text.trim().isNotEmpty;
 
   // ── Adımlar arası ──────────────────────────────────────────────────────────
@@ -114,6 +131,7 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
 
   void _ileri() {
     FocusScope.of(context).unfocus();
+    _b.etiketiTamamla();
     if (_adim == 1) {
       final hata = _dosyaHatasi();
       if (hata != null) {
@@ -121,7 +139,7 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
         return;
       }
     }
-    if (_adim == 2 && !(_bilgiFormu.currentState?.validate() ?? false)) {
+    if (_adim == 2 && !formuDenetle(_bilgiFormu)) {
       KampusToast.uyari(
         'Eksik bilgi var',
         mesaj: 'İşaretli alanlara bir bak.',
@@ -213,6 +231,7 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
       }
       setState(() {
         _t.pdf = dosya;
+        _pdfBoyut = boyut;
         _pdfSayfa = null;
         _pdfSayiliyor = boyut <= 30 * _mb;
       });
@@ -315,7 +334,14 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
   // ── Yayınla ────────────────────────────────────────────────────────────────
 
   Future<void> _yayinla() async {
-    if (!(_yayinFormu.currentState?.validate() ?? false)) return;
+    if (!formuDenetle(_yayinFormu)) {
+      KampusToast.uyari(
+        'Fiyatı kontrol et',
+        mesaj: NotBilgileri.fiyatHatasi(_b.fiyatDegeri),
+        context: context,
+      );
+      return;
+    }
     if (!_onay) {
       KampusToast.uyari(
         'Onay kutusunu işaretle',
@@ -344,26 +370,20 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
         profil,
         ilerleme: (v) => _ilerleme.value = v,
       );
-      final talepId = widget.talepId;
-      final uid = NotServisi.instance.uid;
-      if (talepId != null && uid != null) {
-        try {
-          await NoteRequestService.instance.talepKarsilandi(
-            talepId: talepId,
-            noteId: id,
-            karsilayanUserId: uid,
-          );
-        } catch (e) {
-          debugPrint('Not isteği güncellenemedi: $e');
-        }
-      }
+      await NotServisi.instance.bolumuHatirla(_t.bolum);
+      final karsilama = await _istegiKarsila(id);
       if (!mounted) return;
       HapticFeedback.mediumImpact();
       KampusToast.basari(
         'Notun yayında!',
-        mesaj: _t.satilik
-            ? 'Satın alma talepleri geldiğinde sana bildirim göndereceğiz.'
-            : 'Arkadaşların artık notuna ulaşabilir.',
+        mesaj: switch (karsilama) {
+          KarsilamaSonucu.tamam => 'Notu isteyen öğrenciye haber verdik.',
+          KarsilamaSonucu.baskasiKarsiladi =>
+            'Bu isteği senden önce biri karşılamış; notun yine de herkese açık.',
+          _ when _t.satilik =>
+            'Satın alma talepleri geldiğinde sana bildirim göndereceğiz.',
+          _ => 'Arkadaşların artık notuna ulaşabilir.',
+        },
         context: context,
       );
       Navigator.pushReplacement(
@@ -389,6 +409,25 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
       );
     } finally {
       _yukleyici = null;
+    }
+  }
+
+  /// Not bir istek üzerine paylaşıldıysa isteği karşılar. Olmazsa not yine
+  /// de yayındadır; paylaşan kişi hatayla karşılaşmaz.
+  Future<KarsilamaSonucu?> _istegiKarsila(String notId) async {
+    final istek = widget.istek;
+    if (istek == null) return null;
+    try {
+      return await NoteRequestService.instance.karsila(
+        istekId: istek.id,
+        notId: notId,
+        baslik: _t.baslik,
+        paylasimTuru: _t.paylasim.kayit,
+        fiyat: _t.fiyat,
+      );
+    } catch (e) {
+      debugPrint('Not isteği güncellenemedi: $e');
+      return null;
     }
   }
 
@@ -419,7 +458,7 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
                 onPressed: _kapat,
               ),
               title: Text(
-                widget.talepId != null ? 'İsteği karşıla' : 'Not paylaş',
+                widget.istek != null ? 'İsteği karşıla' : 'Not paylaş',
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
               bottom: PreferredSize(
@@ -512,12 +551,12 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
   // ── 1. Tür ─────────────────────────────────────────────────────────────────
 
   List<Widget> _turAdimi() => [
-    if (widget.talepId != null) ...[
+    if (widget.istek case final istek?) ...[
       KampusIpucu(
-        baslik: 'Bir not isteğini karşılıyorsun',
-        mesaj: (widget.talepDersAdi ?? '').isEmpty
+        baslik: '"${istek.dersAdi}" isteğini karşılıyorsun',
+        mesaj: istek.aciklama.isEmpty
             ? 'Notun yayınlanınca isteyen öğrenciye haber vereceğiz.'
-            : '"${widget.talepDersAdi}" notunu isteyen öğrenciye, notun yayınlanınca haber vereceğiz.',
+            : 'Aradığı: ${istek.aciklama}',
         ton: KampusTon.sihir,
         ikon: Icons.campaign_rounded,
         yogun: true,
@@ -525,56 +564,63 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
       const SizedBox(height: 20),
     ],
     const _AdimBasligi('Ne paylaşıyorsun?', 'Notunun biçimini seç.'),
-    Row(
-      children: [
-        Expanded(
-          child: _SecimKarti(
-            ikon: Icons.picture_as_pdf_rounded,
-            baslik: 'PDF',
-            metin:
-                'Dijital ya da taranmış not, en fazla ${NotKurallari.enFazlaPdfMb} MB',
-            secili: _t.tur == NotTuru.pdf,
-            onTap: () => setState(() => _t.tur = NotTuru.pdf),
+    // Yan yana kartlar, metinleri farklı uzunlukta olsa da eşit boyda durur.
+    IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _SecimKarti(
+              ikon: Icons.picture_as_pdf_rounded,
+              baslik: 'PDF',
+              metin:
+                  'Dijital ya da taranmış not, en fazla ${NotKurallari.enFazlaPdfMb} MB',
+              secili: _t.tur == NotTuru.pdf,
+              onTap: () => setState(() => _t.tur = NotTuru.pdf),
+            ),
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _SecimKarti(
-            ikon: Icons.photo_library_rounded,
-            baslik: 'Fotoğraf',
-            metin:
-                'Defter sayfalarının fotoğrafları, en fazla ${NotKurallari.enFazlaFotograf} sayfa',
-            secili: _t.tur == NotTuru.fotograf,
-            onTap: () => setState(() => _t.tur = NotTuru.fotograf),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _SecimKarti(
+              ikon: Icons.photo_library_rounded,
+              baslik: 'Fotoğraf',
+              metin:
+                  'Defter sayfalarının fotoğrafları, en fazla ${NotKurallari.enFazlaFotograf} sayfa',
+              secili: _t.tur == NotTuru.fotograf,
+              onTap: () => setState(() => _t.tur = NotTuru.fotograf),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
     const SizedBox(height: 28),
     const _AdimBasligi('Nasıl paylaşacaksın?', 'Daha sonra değiştirilemez.'),
-    Row(
-      children: [
-        Expanded(
-          child: _SecimKarti(
-            ikon: Icons.volunteer_activism_rounded,
-            baslik: 'Ücretsiz',
-            metin: 'Herkes hemen açıp okuyabilir',
-            renk: const Color(0xFF059669),
-            secili: _t.paylasim == PaylasimTuru.ucretsiz,
-            onTap: () => setState(() => _t.paylasim = PaylasimTuru.ucretsiz),
+    IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _SecimKarti(
+              ikon: Icons.volunteer_activism_rounded,
+              baslik: 'Ücretsiz',
+              metin: 'Herkes hemen açıp okuyabilir',
+              renk: const Color(0xFF059669),
+              secili: _t.paylasim == PaylasimTuru.ucretsiz,
+              onTap: () => setState(() => _t.paylasim = PaylasimTuru.ucretsiz),
+            ),
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _SecimKarti(
-            ikon: Icons.sell_rounded,
-            baslik: 'Satılık',
-            metin: 'Önizleme açık, tamamı satın alınca',
-            secili: _t.paylasim == PaylasimTuru.satilik,
-            onTap: () => setState(() => _t.paylasim = PaylasimTuru.satilik),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _SecimKarti(
+              ikon: Icons.sell_rounded,
+              baslik: 'Satılık',
+              metin: 'Önizleme açık, tamamı satın alınca',
+              secili: _t.paylasim == PaylasimTuru.satilik,
+              onTap: () => setState(() => _t.paylasim = PaylasimTuru.satilik),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
     const SizedBox(height: 18),
     AnimatedSwitcher(
@@ -633,7 +679,7 @@ class _NotPaylasEkraniState extends State<NotPaylasEkrani> {
         else
           _PdfSatiri(
             ad: pdf.path.split(RegExp(r'[\\/]')).last,
-            boyut: pdf.lengthSync(),
+            boyut: _pdfBoyut,
             sayfa: _pdfSayiliyor
                 ? 'Sayfalar sayılıyor…'
                 : (_pdfSayfa ?? 0) > 0
@@ -930,43 +976,48 @@ class _AdimGostergesi extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-      child: Row(
-        children: [
-          for (var i = 0; i < adlar.length; i++) ...[
-            if (i > 0) const SizedBox(width: 6),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: i <= adim
-                          ? AppColors.accent
-                          : context.kcBord.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(2),
+      child: EsitYazi(
+        etiketler: adlar,
+        stil: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+        bosluk: 6,
+        child: Row(
+          children: [
+            for (var i = 0; i < adlar.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: i <= adim
+                            ? AppColors.accent
+                            : context.kcBord.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    adlar[i],
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: i == adim ? FontWeight.w800 : FontWeight.w600,
-                      color: i <= adim
-                          ? (context.isDark
-                                ? const Color(0xFFA5B4FC)
-                                : AppColors.accent)
-                          : context.kcMuted,
+                    const SizedBox(height: 6),
+                    Text(
+                      adlar[i],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: i == adim
+                            ? FontWeight.w800
+                            : FontWeight.w600,
+                        color: i <= adim ? context.kcVurgu : context.kcMuted,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -1117,7 +1168,7 @@ class _MaddeKutusu extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
-      color: context.kcSurf2.withValues(alpha: context.isDark ? 1 : 0.55),
+      color: context.kcAlan,
       borderRadius: BorderRadius.circular(14),
     ),
     child: Column(
@@ -1128,7 +1179,7 @@ class _MaddeKutusu extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(ikon, size: 17, color: AppColors.accent),
+                Icon(ikon, size: 17, color: context.kcVurgu),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -1294,7 +1345,15 @@ class _PdfSatiri extends StatelessWidget {
               ],
             ),
           ),
-          TextButton(onPressed: degistir, child: const Text('Değiştir')),
+          TextButton(
+            onPressed: degistir,
+            style: TextButton.styleFrom(
+              foregroundColor: context.kcVurgu,
+              minimumSize: const Size(0, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: const Text('Değiştir'),
+          ),
           IconButton(
             tooltip: 'Kaldır',
             onPressed: kaldir,
@@ -1428,9 +1487,7 @@ class _GorselIzgarasi extends StatelessWidget {
                     'Ekle',
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
-                      color: context.isDark
-                          ? const Color(0xFFA5B4FC)
-                          : AppColors.accent,
+                      color: context.kcVurgu,
                     ),
                   ),
                 ],
@@ -1462,7 +1519,13 @@ class _AcikSayfaSecici extends StatelessWidget {
           tooltip: ipucu,
           onPressed: onTap,
           icon: Icon(ikon),
-          style: IconButton.styleFrom(minimumSize: const Size(44, 44)),
+          style: IconButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            foregroundColor: context.kcVurgu,
+            backgroundColor: context.kcVurguZemin,
+            disabledForegroundColor: context.kcMuted,
+            disabledBackgroundColor: context.kcAlan,
+          ),
         );
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1643,7 +1706,8 @@ class _YuklemeKatmani extends StatelessWidget {
                     TextButton(
                       onPressed: v >= 1 ? null : iptal,
                       style: TextButton.styleFrom(
-                        foregroundColor: AppColors.error,
+                        foregroundColor: context.kcHata,
+                        minimumSize: const Size(88, 44),
                       ),
                       child: const Text(
                         'İptal et',

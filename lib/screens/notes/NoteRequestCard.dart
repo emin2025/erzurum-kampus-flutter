@@ -1,532 +1,326 @@
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:erzurum_kampus/core/zaman.dart';
+import 'package:erzurum_kampus/notlar/bilesenler/not_ortak.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/kisi_avatari.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 
 import 'NoteRequestModel.dart';
 
-class NoteRequestCard extends StatelessWidget {
-  final NoteRequest request;
-  final String? currentUserId;
-  final VoidCallback? onKarsilaTap;     // null → "Bende Var / Yükle" gizli
-  final VoidCallback? onSilTap;         // null → silme gizli
-  final VoidCallback? onNotGoruntuleTap; // null → not görüntüleme gizli
+/// Sınav tipinin rengi; isteğin rozetinde ve formdaki seçimde aynı.
+Color sinavRengi(String tip) => switch (tip) {
+      'Vize' => const Color(0xFF4F46E5),
+      'Final' => const Color(0xFFDC2626),
+      'Büt' => const Color(0xFFB45309),
+      'Quiz' => const Color(0xFF047857),
+      _ => const Color(0xFF475569),
+    };
 
+/// Not isteği kartı: ders, ayrıntılar, isteyen kişi ve yapılabilecek işlem.
+class NoteRequestCard extends StatelessWidget {
   const NoteRequestCard({
     super.key,
     required this.request,
-    this.currentUserId,
-    this.onKarsilaTap,
-    this.onSilTap,
-    this.onNotGoruntuleTap,
+    this.benim = false,
+    this.onKarsila,
+    this.onMesaj,
+    this.onSil,
+    this.onNotuAc,
+    this.onProfil,
   });
 
-  static const _sinavRenkleri = {
-    'Vize':  Color(0xFF6366F1),
-    'Final': Color(0xFFEF4444),
-    'Büt':   Color(0xFFF59E0B),
-    'Quiz':  Color(0xFF10B981),
-    'Genel': Color(0xFF64748B),
-  };
+  final NoteRequest request;
+
+  /// Kendi isteğim: "Bende var" yerine silme düğmesi görünür.
+  final bool benim;
+  final VoidCallback? onKarsila;
+  final VoidCallback? onMesaj;
+  final VoidCallback? onSil;
+  final VoidCallback? onNotuAc;
+  final VoidCallback? onProfil;
 
   @override
   Widget build(BuildContext context) {
-    final isOwner = currentUserId != null && currentUserId == request.userId;
-    final tarih = request.timestamp != null
-        ? DateFormat('d MMM y', 'tr_TR').format(request.timestamp!)
-        : '';
-    final sinavRenk =
-        _sinavRenkleri[request.sinavTipi] ?? AppColors.textSecondary;
+    final r = request;
+    final ayrintilar = [
+      if (r.bolum.isNotEmpty) (Icons.school_rounded, r.bolum),
+      if (r.fakulte.isNotEmpty) (Icons.account_balance_rounded, r.fakulte),
+      if (r.donem.isNotEmpty) (Icons.event_note_rounded, r.donem),
+    ];
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: context.kcSurf,
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: context.isDark
+              ? Colors.white.withValues(alpha: 0.06)
+              : AppColors.border,
+        ),
         boxShadow: [
           BoxShadow(
-            color: AppColors.shadowMedium,
+            color: context.kcShadow,
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
         ],
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // ── Üst Renkli Şerit ────────────────────────────────────────────
-          Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: sinavRenk.withValues(alpha: 0.08),
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(18)),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: sinavRenk,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    request.sinavTipi,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    request.dersAdi,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                _DurumBadge(isKarsilandi: request.isKarsilandi),
-              ],
-            ),
-          ),
-
-          // ── İçerik ──────────────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Bölüm / Fakülte / Dönem
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    if (request.bolum.isNotEmpty)
-                      _InfoChip(
-                          icon: Icons.school_rounded,
-                          text: request.bolum),
-                    if (request.fakulte.isNotEmpty)
-                      _InfoChip(
-                          icon: Icons.account_balance_rounded,
-                          text: request.fakulte),
-                    _InfoChip(
-                        icon: Icons.calendar_today_rounded,
-                        text: request.donem),
-                  ],
-                ),
-
-                // Açıklama
-                if (request.aciklama.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    request.aciklama,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      color: AppColors.textSecondary,
-                      height: 1.45,
-                    ),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ],
-            ),
-          ),
-
-          // ── Karşılanan Not Bölümü ────────────────────────────────────────
-          if (request.isKarsilandi && request.karsilayanNoteId != null)
-            _KarsilananNotBolumu(
-              baslik: request.karsilayanBaslik,
-              paylasimTuru: request.karsilayanPaylasimTuru,
-              fiyat: request.karsilayanFiyat,
-              onGoruntuleTap: onNotGoruntuleTap,
-            ),
-
-          // ── Alt Satır ────────────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Divider(height: 1, color: AppColors.border),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    _UserAvatar(
-                        photoUrl: request.userPhotoUrl, size: 28),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            request.userAd,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textPrimary,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (tarih.isNotEmpty)
-                            Text(
-                              tarih,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: AppColors.textMuted,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-
-                    // Sahibi → Sil butonu
-                    if (isOwner && onSilTap != null)
-                      IconButton(
-                        onPressed: onSilTap,
-                        icon: const Icon(Icons.delete_outline_rounded,
-                            size: 18, color: AppColors.error),
-                        tooltip: 'Talebi Sil',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                      ),
-
-                    // Diğer kullanıcı + bekliyor → "Bende Var / Yükle"
-                    if (!isOwner &&
-                        !request.isKarsilandi &&
-                        onKarsilaTap != null) ...[
-                      const SizedBox(width: 8),
-                      _KarislaButton(onTap: onKarsilaTap!),
-                    ],
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Karşılanan Not Bölümü ─────────────────────────────────────────────────────
-
-class _KarsilananNotBolumu extends StatelessWidget {
-  final String? baslik;
-  final String? paylasimTuru;
-  final double? fiyat;
-  final VoidCallback? onGoruntuleTap;
-
-  const _KarsilananNotBolumu({
-    this.baslik,
-    this.paylasimTuru,
-    this.fiyat,
-    this.onGoruntuleTap,
-  });
-
-  bool get _isUcretsiz => paylasimTuru == null || paylasimTuru == 'bagis';
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: _isUcretsiz
-            ? const Color(0xFFECFDF5)
-            : const Color(0xFFFFFBEB),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: _isUcretsiz
-              ? const Color(0xFF10B981).withValues(alpha: 0.35)
-              : const Color(0xFFF59E0B).withValues(alpha: 0.35),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Başlık satırı
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: _isUcretsiz
-                      ? const Color(0xFF10B981)
-                      : const Color(0xFFF59E0B),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  _isUcretsiz
-                      ? Icons.check_rounded
-                      : Icons.sell_rounded,
-                  color: Colors.white,
-                  size: 12,
-                ),
-              ),
-              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Not Paylaşıldı!',
+                  r.dersAdi.isEmpty ? 'Ders notu' : r.dersAdi,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 16,
+                    height: 1.3,
                     fontWeight: FontWeight.w800,
-                    color: _isUcretsiz
-                        ? const Color(0xFF065F46)
-                        : const Color(0xFF92400E),
+                    letterSpacing: -0.2,
+                    color: context.kcText,
                   ),
                 ),
               ),
-              // Ücretsiz / Ücretli rozeti
-              _PaylasimRozeti(isUcretsiz: _isUcretsiz, fiyat: fiyat),
+              const SizedBox(width: 10),
+              _SinavRozeti(r.sinavTipi),
             ],
           ),
-
-          // Not başlığı
-          if (baslik != null && baslik!.isNotEmpty) ...[
+          if (ayrintilar.isNotEmpty) ...[
             const SizedBox(height: 8),
-            Text(
-              baslik!,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: _isUcretsiz
-                    ? const Color(0xFF065F46)
-                    : const Color(0xFF92400E),
-                height: 1.3,
-              ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final (ikon, metin) in ayrintilar) _Ayrinti(ikon, metin),
+              ],
             ),
           ],
+          if (r.aciklama.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              r.aciklama,
+              maxLines: 5,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 14, height: 1.5, color: context.kcSub),
+            ),
+          ],
+          if (r.isKarsilandi) ...[
+            const SizedBox(height: 12),
+            _KarsilayanNot(istek: r, onTap: onNotuAc),
+          ],
+          const SizedBox(height: 12),
+          Divider(height: 1, color: context.kcBord.withValues(alpha: 0.6)),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(child: _isteyen(context)),
+              if (benim && onSil != null)
+                IconButton(
+                  tooltip: 'İsteği sil',
+                  onPressed: onSil,
+                  icon: Icon(Icons.delete_outline_rounded,
+                      size: 21, color: context.kcHata),
+                )
+              else if (!benim && !r.isKarsilandi) ...[
+                if (onMesaj != null)
+                  IconButton(
+                    tooltip: 'Mesaj yaz',
+                    onPressed: onMesaj,
+                    icon: Icon(Icons.chat_bubble_outline_rounded,
+                        size: 20, color: context.kcSub),
+                  ),
+                if (onKarsila != null)
+                  FilledButton.icon(
+                    onPressed: onKarsila,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF4F46E5),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.upload_rounded, size: 18),
+                    label: const Text(
+                      'Bende var',
+                      style: TextStyle(
+                          fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
-          const SizedBox(height: 10),
-
-          // Görüntüle butonu
-          SizedBox(
-            width: double.infinity,
-            height: 38,
-            child: ElevatedButton.icon(
-              onPressed: onGoruntuleTap,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _isUcretsiz
-                    ? const Color(0xFF10B981)
-                    : const Color(0xFFF59E0B),
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: AppColors.border,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+  Widget _isteyen(BuildContext context) {
+    final r = request;
+    final ad = r.userAd.isEmpty ? 'Kampüs öğrencisi' : r.userAd;
+    return InkWell(
+      onTap: benim ? null : onProfil,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            KisiAvatari(url: r.userPhotoUrl, ad: ad, boyut: 32),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    benim ? 'Senin isteğin' : ad,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: context.kcText,
+                    ),
+                  ),
+                  Text(
+                    benim && !r.isKarsilandi
+                        ? '${Zaman.once(r.timestamp)} · bekliyor'
+                        : Zaman.once(r.timestamp),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: context.kcMuted),
+                  ),
+                ],
               ),
-              icon: Icon(
-                _isUcretsiz
-                    ? Icons.open_in_new_rounded
-                    : Icons.visibility_rounded,
-                size: 16,
-              ),
-              label: Text(
-                _isUcretsiz
-                    ? 'Notu Görüntüle (Ücretsiz)'
-                    : 'Notu İncele${fiyat != null ? ' • ${fiyat!.toStringAsFixed(0)} ₺' : ''}',
-                style: const TextStyle(
-                    fontSize: 12, fontWeight: FontWeight.w700),
-              ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Paylaşım Rozeti ───────────────────────────────────────────────────────────
-
-class _PaylasimRozeti extends StatelessWidget {
-  final bool isUcretsiz;
-  final double? fiyat;
-  const _PaylasimRozeti({required this.isUcretsiz, this.fiyat});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: isUcretsiz
-            ? const Color(0xFF10B981)
-            : const Color(0xFFF59E0B),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            isUcretsiz
-                ? Icons.volunteer_activism_rounded
-                : Icons.sell_rounded,
-            size: 10,
-            color: Colors.white,
-          ),
-          const SizedBox(width: 3),
-          Text(
-            isUcretsiz
-                ? 'Ücretsiz'
-                : (fiyat != null
-                    ? '${fiyat!.toStringAsFixed(0)} ₺'
-                    : 'Ücretli'),
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Durum Badge ───────────────────────────────────────────────────────────────
-
-class _DurumBadge extends StatelessWidget {
-  final bool isKarsilandi;
-  const _DurumBadge({required this.isKarsilandi});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: isKarsilandi
-            ? AppColors.success.withValues(alpha: 0.12)
-            : AppColors.warning.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            isKarsilandi
-                ? Icons.check_circle_rounded
-                : Icons.hourglass_empty_rounded,
-            size: 12,
-            color: isKarsilandi ? AppColors.success : AppColors.warning,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            isKarsilandi ? 'Karşılandı' : 'Bekliyor',
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              color: isKarsilandi ? AppColors.success : AppColors.warning,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Info Chip ─────────────────────────────────────────────────────────────────
-
-class _InfoChip extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  const _InfoChip({required this.icon, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceSecondary,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 11, color: AppColors.textMuted),
-          const SizedBox(width: 4),
-          Text(
-            text,
-            style: const TextStyle(
-              fontSize: 11,
-              color: AppColors.textSecondary,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Karşıla Butonu ────────────────────────────────────────────────────────────
-
-class _KarislaButton extends StatelessWidget {
-  final VoidCallback onTap;
-  const _KarislaButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: AppColors.accent,
-          borderRadius: BorderRadius.circular(12),
+          ],
         ),
-        child: const Row(
+      ),
+    );
+  }
+}
+
+class _SinavRozeti extends StatelessWidget {
+  const _SinavRozeti(this.tip);
+  final String tip;
+
+  @override
+  Widget build(BuildContext context) {
+    final renk = sinavRengi(tip);
+    return NotRozeti(
+      metin: tip,
+      // Karanlıkta koyu renkli yazı okunmaz: aynı rengin açığı kullanılır.
+      renk: context.isDark ? Color.lerp(renk, Colors.white, 0.6)! : renk,
+      zemin: renk.withValues(alpha: context.isDark ? 0.3 : 0.1),
+      buyuk: true,
+    );
+  }
+}
+
+class _Ayrinti extends StatelessWidget {
+  const _Ayrinti(this.ikon, this.metin);
+  final IconData ikon;
+  final String metin;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: context.kcAlan,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.upload_rounded, size: 14, color: Colors.white),
-            SizedBox(width: 5),
-            Text(
-              'Bende Var / Yükle',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
+            Icon(ikon, size: 13, color: context.kcMuted),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                metin,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: context.kcSub,
+                ),
               ),
             ),
           ],
         ),
-      ),
-    );
-  }
+      );
 }
 
-// ── User Avatar ───────────────────────────────────────────────────────────────
-
-class _UserAvatar extends StatelessWidget {
-  final String photoUrl;
-  final double size;
-  const _UserAvatar({required this.photoUrl, required this.size});
+/// Karşılanan istekte: gelen notun adı, fiyatı ve "Notu aç".
+class _KarsilayanNot extends StatelessWidget {
+  const _KarsilayanNot({required this.istek, required this.onTap});
+  final NoteRequest istek;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return CircleAvatar(
-      radius: size / 2,
-      backgroundColor: AppColors.accentSoft,
-      backgroundImage: photoUrl.isNotEmpty
-          ? CachedNetworkImageProvider(photoUrl)
-          : null,
-      child: photoUrl.isEmpty
-          ? Icon(Icons.person_rounded,
-              size: size * 0.6, color: AppColors.accent)
-          : null,
+    final satilik = istek.karsilayanPaylasimTuru == 'satis';
+    final renk = satilik
+        ? NotRenkleri.satilikYazi(context)
+        : NotRenkleri.ucretsizYazi(context);
+    final zemin = satilik
+        ? NotRenkleri.satilikZemin(context)
+        : NotRenkleri.ucretsizZemin(context);
+    final ucret = !satilik
+        ? 'Ücretsiz'
+        : istek.karsilayanFiyat == null
+            ? 'Satılık'
+            : NotBicim.fiyat(istek.karsilayanFiyat);
+
+    return Material(
+      color: zemin,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 11, 8, 11),
+          child: Row(
+            children: [
+              Icon(Icons.check_circle_rounded, size: 21, color: renk),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      istek.karsilayanBaslik ?? 'Not paylaşıldı',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.3,
+                        fontWeight: FontWeight.w700,
+                        color: context.kcText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$ucret · Notu aç',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: renk,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: renk),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

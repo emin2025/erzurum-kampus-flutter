@@ -28,6 +28,16 @@ const A = 'satici', B = 'alici', C = 'alici2', D = 'silinen', N = 'not1';
 await db.doc(`users/${A}`).set({ ad: 'Satıcı', soyad: 'A' });
 for (const u of [B, C, 'x1', 'x2']) await db.doc(`users/${u}`).set({ ad: u });
 
+// 0. İletişim bilgisi: eski sürümle açılan hesap
+await db.doc('users/eskiSurum').set({ ad: 'Eski', email: 'eski@ornek.edu.tr', telefon: '+905551234567', pushToken: 'p' });
+await db.doc('users/yeniSurum').set({ ad: 'Yeni', telefon: '0555 000 00 00', telefonGorunur: true });
+await olmali('eski sürüm hesabında e-posta ve telefon özel belgeye taşındı', async () => {
+  const o = await veri('users/eskiSurum/ozel/iletisim'); const a = await veri('users/eskiSurum');
+  return o?.email === 'eski@ornek.edu.tr' && o.telefon === '+905551234567'
+    && !('email' in a) && !('telefon' in a) && a.ad === 'Eski' && a.pushToken === 'p'; });
+await olmali('görünür yapılan numara yerinde kalır', async () =>
+  (await veri('users/yeniSurum')).telefon === '0555 000 00 00' && !(await var_('users/yeniSurum/ozel/iletisim')));
+
 // 1. Satılık fotoğraf notu
 await db.doc(`notes/${N}`).set({ userId: A, userAd: 'Satıcı A', baslik: 'Fizik Final Özeti', ders: 'Fizik 1',
   paylasimTuru: 'satis', notTuru: 'metin', resimler: ['onizleme'], kilitliResimSayisi: 2, fiyat: 50,

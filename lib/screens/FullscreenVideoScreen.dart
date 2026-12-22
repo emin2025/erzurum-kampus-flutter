@@ -1,131 +1,155 @@
-// ══════════════════════════════════════════════════════════════════════════════
-//  FullscreenVideoScreen — Modern Tam Ekran Video Oynatıcı
-// ══════════════════════════════════════════════════════════════════════════════
+import 'dart:async';
+import 'dart:io';
 
+import 'package:erzurum_kampus/widgets/video_yuzeyi.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
-import 'package:chewie/chewie.dart';
-// import 'package:erzurum_kampus/theme/app_colors.dart'; // Kendi AppColors yolunu düzelt
 
+/// Videoyu tam ekranda gösterir.
+///
+/// Karttan ya da detaydan geçilirken [denetleyici] verilir: aynı video, aynı
+/// saniyeden kesintisiz sürer ve burada kapatılmaz. Verilmezse video
+/// [videoUrl]'den yüklenir; bu bir internet adresi ya da (ilan verirken
+/// seçilen) telefondaki dosyanın yolu olabilir.
 class FullscreenVideoScreen extends StatefulWidget {
   const FullscreenVideoScreen({
     super.key,
     required this.videoUrl,
-    this.playbackPosition = Duration.zero,
-    this.playWhenReady = true,
+    this.denetleyici,
   });
 
   final String videoUrl;
-  final Duration playbackPosition;
-  final bool playWhenReady;
+  final VideoPlayerController? denetleyici;
 
   @override
   State<FullscreenVideoScreen> createState() => _FullscreenVideoScreenState();
 }
 
 class _FullscreenVideoScreenState extends State<FullscreenVideoScreen> {
-  late VideoPlayerController _videoPlayerController;
-  ChewieController? _chewieController;
-  bool _hasError = false;
+  VideoPlayerController? _kendi;
+  bool _hazir = false;
+  bool _hata = false;
+
+  /// Yatay çekilmiş video, telefonu çevirmeden yan gösterilir.
+  bool _yan = false;
+
+  VideoPlayerController? get _c => widget.denetleyici ?? (_hazir ? _kendi : null);
 
   @override
   void initState() {
     super.initState();
-    _initializePlayer();
+    if (widget.denetleyici == null) unawaited(_hazirla());
   }
 
-  // ── Videoyu ve Arayüzü Hazırlama ──
-  Future<void> _initializePlayer() async {
-    try {
-      // 1. Videoyu internetten çekiyoruz
-      _videoPlayerController = VideoPlayerController.networkUrl(Uri.parse(widget.videoUrl));
-      
-      await _videoPlayerController.initialize();
-      
-      // Eğer videoya ana sayfadan basıldıysa, kaldığı saniyeden başlatır
-      if (widget.playbackPosition != Duration.zero) {
-        await _videoPlayerController.seekTo(widget.playbackPosition);
-      }
-
-      // 2. Chewie ile videonun üzerine oynatma butonlarını (UI) giydiriyoruz
-      _chewieController = ChewieController(
-        videoPlayerController: _videoPlayerController,
-        autoPlay: widget.playWhenReady,
-        looping: true,
-        allowFullScreen: true,
-        allowMuting: true,
-        showControls: true,
-        errorBuilder: (context, errorMessage) {
-          return const Center(
-            child: Text(
-              'Video oynatılamadı.',
-              style: TextStyle(color: Colors.white),
-            ),
-          );
-        },
-        // Modern tasarım için ilerleme çubuğu renkleri
-        materialProgressColors: ChewieProgressColors(
-          playedColor: const Color(0xFF15C0A4), // Uygulamanın ana vurgu rengi
-          handleColor: const Color(0xFF15C0A4),
-          backgroundColor: Colors.white24,
-          bufferedColor: Colors.white60,
-        ),
-      );
-
-      // Ekranı güncelle
-      if (mounted) {
-        setState(() {});
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _hasError = true);
-      }
-    }
-  }
-
-  // ── Hafıza Yönetimi (Memory Leak Önleme) ──
   @override
   void dispose() {
-    _videoPlayerController.dispose();
-    _chewieController?.dispose();
+    if (_yan) _cubuklariGoster(true);
+    unawaited(_kendi?.dispose());
     super.dispose();
+  }
+
+  void _yanCevir() {
+    setState(() => _yan = !_yan);
+    _cubuklariGoster(!_yan);
+  }
+
+  /// Saat ve gezinme çubuğu: yan dururken dikey kaldıkları için gizlenir.
+  static void _cubuklariGoster(bool goster) => SystemChrome.setEnabledSystemUIMode(
+        goster ? SystemUiMode.manual : SystemUiMode.immersiveSticky,
+        overlays: goster ? SystemUiOverlay.values : null,
+      );
+
+  Future<void> _hazirla() async {
+    unawaited(_kendi?.dispose());
+    final adres = widget.videoUrl;
+    final c = _kendi = adres.startsWith('http')
+        ? VideoPlayerController.networkUrl(Uri.tryParse(adres) ?? Uri())
+        : VideoPlayerController.file(File(adres));
+    if (_hata) setState(() => _hata = false);
+    try {
+      await c.initialize().timeout(const Duration(seconds: 25));
+      if (!mounted || !identical(c, _kendi)) return;
+      await c.setVolume(VideoYuzeyi.sessiz ? 0 : 1);
+      if (!mounted) return;
+      setState(() => _hazir = true);
+      await c.play();
+    } catch (e) {
+      debugPrint('Tam ekran video açılamadı: $e');
+      if (mounted && identical(c, _kendi)) setState(() => _hata = true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black, // Sinematik his için saf siyah
-      extendBodyBehindAppBar: true,  // Üst bar videonun üstünde şeffaf dursun
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white, size: 28),
-        leading: IconButton(
-          icon: const Icon(Icons.close_rounded),
-          onPressed: () {
-            // Çıkarken videoyu durdur
-            _videoPlayerController.pause();
-            Navigator.pop(context);
-          },
-        ),
-      ),
-      body: Center(
-        child: _hasError
-            ? const Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.broken_image_outlined, color: Colors.white30, size: 64),
-                  SizedBox(height: 16),
-                  Text('Video yüklenirken bir hata oluştu.', style: TextStyle(color: Colors.white54)),
-                ],
-              )
-            : _chewieController != null &&
-                    _chewieController!.videoPlayerController.value.isInitialized
-                ? Chewie(controller: _chewieController!)
-                : const CircularProgressIndicator(
-                    color: Color(0xFF15C0A4), // Yüklenirken dönen çember
+    final c = _c;
+    final kenar = MediaQuery.viewPaddingOf(context);
+    final yatay = (c?.value.aspectRatio ?? 0) > 1.2;
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: RotatedBox(
+          quarterTurns: _yan ? 1 : 0,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (c == null)
+                VideoBekleme(
+                  key: ValueKey(_hata),
+                  hata: _hata,
+                  onTekrar: () => unawaited(_hazirla()),
+                )
+              else
+                VideoYuzeyi(
+                  denetleyici: c,
+                  tamEkranda: true,
+                  onTamEkran: () => Navigator.pop(context),
+                  // Yan dururken çentik solda, hareket çubuğu sağda kalır.
+                  kenar: _yan
+                      ? EdgeInsets.only(left: kenar.top, right: kenar.bottom, bottom: 8)
+                      : EdgeInsets.only(bottom: kenar.bottom + 8),
+                ),
+              Positioned(
+                top: (_yan ? 0 : kenar.top) + 6,
+                left: (_yan ? kenar.top : 0) + 6,
+                child: _UstDugme(
+                  ikon: Icons.close_rounded,
+                  ipucu: 'Kapat',
+                  onTap: () => Navigator.pop(context),
+                ),
+              ),
+              if (yatay)
+                Positioned(
+                  top: (_yan ? 0 : kenar.top) + 6,
+                  right: (_yan ? kenar.bottom : 0) + 6,
+                  child: _UstDugme(
+                    ikon: Icons.screen_rotation_rounded,
+                    ipucu: _yan ? 'Dik göster' : 'Yan çevir',
+                    onTap: _yanCevir,
                   ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
+}
+
+class _UstDugme extends StatelessWidget {
+  const _UstDugme({required this.ikon, required this.ipucu, required this.onTap});
+  final IconData ikon;
+  final String ipucu;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        onPressed: onTap,
+        tooltip: ipucu,
+        constraints: const BoxConstraints.tightFor(width: 46, height: 46),
+        style: IconButton.styleFrom(backgroundColor: Colors.black38),
+        icon: Icon(ikon, color: Colors.white, size: 24),
+      );
 }

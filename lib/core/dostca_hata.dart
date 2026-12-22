@@ -13,12 +13,22 @@ abstract final class DostcaHata {
       'Bu işlem için yetkin görünmüyor. Çıkış yapıp tekrar giriş yapmayı dener misin?';
   static const genel = 'Birazdan tekrar dener misin?';
 
-  static String metin(Object e) {
-    if (e is SocketException || e is TimeoutException) return baglanti;
+  /// Sorun internet bağlantısından mı?
+  static bool baglantiMi(Object? e) =>
+      e is SocketException ||
+      e is TimeoutException ||
+      (e is FirebaseException &&
+          const {
+            'unavailable',
+            'network-request-failed',
+            'deadline-exceeded',
+            'retry-limit-exceeded',
+          }.contains(e.code));
+
+  static String metin(Object? e) {
+    if (baglantiMi(e)) return baglanti;
     if (e is FirebaseException) {
       return switch (e.code) {
-        'unavailable' || 'network-request-failed' || 'deadline-exceeded' ||
-        'retry-limit-exceeded' => baglanti,
         'permission-denied' || 'unauthenticated' || 'unauthorized' => yetki,
         _ => genel,
       };

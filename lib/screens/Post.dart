@@ -26,6 +26,10 @@ class Post {
   double? konumLat;
   double? konumLng;
 
+  /// Fotoğrafı olmayan, yalnızca video eklenmiş ilan. Bu durumda
+  /// [gosterilecekResimler] videoların ilk kareleridir.
+  bool sadeceVideo = false;
+
   /// Sunucunun akış için ürettiği hafif sürümler: asıl dosya adı → bağlantı
   /// (functions/kucuk_resim.js). Eski ilanlarda ya da üretim sürerken boş.
   Map<String, String> kucukResimler = const {};
@@ -140,6 +144,7 @@ class Post {
         tarih:                rawTarihStr,
       );
 
+      post.sadeceVideo     = resimler.isEmpty && vResimler.isNotEmpty;
       post.altKategori     = _str(data, 'altKategori');
       post.esyaDurumu      = _str(data, 'esyaDurumu');
       post.hedefKitle      = _str(data, 'hedefKitle');

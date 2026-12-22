@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:erzurum_kampus/core/yonetici.dart';
 import 'package:erzurum_kampus/screens/PostCacheService.dart';
+import 'package:erzurum_kampus/services/iletisim_bilgisi.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
@@ -88,8 +89,9 @@ class HesapSilmeService {
   static const arsivKoleksiyonu = 'silinenHesaplar';
   static const kayitKoleksiyonu = 'kayitlar';
 
-  /// `users/{uid}` altındaki kişisel listeler → arşivdeki tür adı.
+  /// `users/{uid}` altındaki kişisel kayıtlar → arşivdeki tür adı.
   static const _altKoleksiyonlar = {
+    IletisimBilgisi.koleksiyon: 'iletisim',
     'favorites': 'favori',
     'blockedUsers': 'engel',
     'inbox': 'gelenKutusu',
@@ -141,7 +143,12 @@ class HesapSilmeService {
       await _bekle(arsiv.set({
         'uid': uid,
         'adSoyad': ad,
-        'email': user.email ?? profil?['email'],
+        'email': user.email ??
+            [
+              for (final k in kayitlar)
+                if (k.tur == 'iletisim') ?k.veri['email'],
+              ?profil?['email'],
+            ].firstOrNull,
         'saglayicilar': [for (final p in user.providerData) p.providerId],
         'profil': ?profil,
         'medya': _urller(profil ?? const {}, const ['profilResmiUrl']),
@@ -192,13 +199,14 @@ class HesapSilmeService {
     try {
       await user.delete();
       return HesapSilmeSonucu.silindi;
-    } on FirebaseAuthException catch (e) {
+    } catch (e) {
       // Veriler zaten kaldırıldı; oturumu kapatıp yöneticiye not bırak.
-      debugPrint('Giriş hesabı silinemedi: ${e.code}');
+      final kod = e is FirebaseAuthException ? e.code : 'bilinmeyen';
+      debugPrint('Giriş hesabı silinemedi: $e');
       try {
         await _bekle(arsiv.set({
           'authSilinemedi': true,
-          'authHatasi': e.code,
+          'authHatasi': kod,
           'talepTarihi': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true)));
       } catch (_) {}
@@ -246,13 +254,22 @@ class HesapSilmeService {
       for (final d in notlar)
         _Kayit(d.reference, 'not', d.data(),
             medya: _urller(
-                d.data(), const ['dosyaUrl', 'kapakResmiUrl', 'previewResimler']),
+                d.data(), const [
+              'dosyaUrl',
+              'kapakResmiUrl',
+              'previewResimler',
+              'resimler',
+            ]),
             zorunlu: true),
       for (final d in talepler)
         _Kayit(d.reference, 'notTalebi', d.data(), zorunlu: true),
       for (final belgeler in ek)
         for (final (ref, veri) in belgeler)
-          _Kayit(ref, _turu(ref), veri, medya: _urller(veri, const ['url'])),
+          // Satılık notun PDF'i ve kilitli fotoğrafları (private/dosya).
+          _Kayit(ref, _turu(ref), veri,
+              medya: _urller(veri, const ['url', 'pdfUrl', 'resimler']),
+              // E-posta ve telefon silinmiş hesabın altında kalmasın.
+              zorunlu: ref.parent.id == IletisimBilgisi.koleksiyon),
     ];
 
     Map<String, dynamic>? profil;

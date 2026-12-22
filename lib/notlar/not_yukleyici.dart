@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
@@ -208,7 +209,17 @@ class NotYukleyici {
       Future<void> isci() async {
         while (sira.isNotEmpty) {
           if (_iptal) throw const NotYuklemeIptal();
-          await _yukle(sira.removeAt(0), bildir);
+          try {
+            await _yukle(sira.removeAt(0), bildir);
+          } catch (_) {
+            // Biri yüklenemediyse not yayınlanamaz: kalanlar boşuna
+            // yüklenmesin, hata hemen söylensin.
+            sira.clear();
+            for (final g in _gorevler) {
+              g.cancel().ignore();
+            }
+            rethrow;
+          }
         }
       }
 
@@ -267,7 +278,8 @@ class NotYukleyici {
           );
         }
       }
-      await toplu.commit();
+      // Bağlantı tam bu anda koparsa kayıt sırada bekler, sonra gönderilir.
+      await DostcaHata.yaz(toplu.commit(), sure: const Duration(seconds: 20));
       ilerleme(1);
       NotOlaylari.bildir();
       return notRef.id;
@@ -282,7 +294,9 @@ class NotYukleyici {
 
   Future<void> _yukle(_Parca p, VoidCallback bildir) async {
     final ref = _depo.ref(p.yol);
-    final gorev = ref.putFile(p.dosya, SettableMetadata(contentType: p.tur));
+    final bilgi = SettableMetadata(contentType: p.tur);
+    if (_iptal) throw const NotYuklemeIptal();
+    final gorev = ref.putFile(p.dosya, bilgi);
     _gorevler.add(gorev);
     final dinleyici = gorev.snapshotEvents.listen((s) {
       p.aktarilan = s.bytesTransferred;

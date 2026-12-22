@@ -3,9 +3,14 @@ import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:erzurum_kampus/widgets/app_buttons.dart';
 import 'package:flutter/material.dart';
 
-/// Sözleşme içeriğini gösteren tam ekran dialog.
+/// Kullanıcı sözleşmesi penceresi.
+///
+/// Kayıt olurken onay ister (`true` / `false` döner). Menüden yalnızca okumak
+/// için açılır; orada [onayIste] kapalıdır ve tek düğme "Kapat"tır.
 class ContractDialog extends StatelessWidget {
-  const ContractDialog({super.key});
+  const ContractDialog({super.key, this.onayIste = true});
+
+  final bool onayIste;
 
   static const _contractText =
       'KULLANICI SÖZLEŞMESİ VE YASAL SORUMLULUK BEYANI\n\n'
@@ -64,13 +69,13 @@ class ContractDialog extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: AppColors.accentSoft,
+                    color: context.kcVurguZemin,
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.gavel_rounded,
                     size: 20,
-                    color: AppColors.accent,
+                    color: context.kcVurgu,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -87,10 +92,7 @@ class ContractDialog extends StatelessWidget {
             const SizedBox(height: 16),
 
             // İçerik
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(context).size.height * 0.45,
-              ),
+            Flexible(
               child: SingleChildScrollView(
                 child: Text(
                   _contractText,
@@ -109,27 +111,35 @@ class ContractDialog extends StatelessWidget {
             Row(
               children: [
                 Expanded(
+                  flex: 2,
                   child: OutlinedButton(
                     onPressed: () => Navigator.pop(context, false),
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size.fromHeight(48),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                     ),
-                    child: Text(
-                      'Kapat',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: AppColors.textSecondary,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Kapat',
+                        style: Theme.of(
+                          context,
+                        ).textTheme.titleSmall?.copyWith(color: context.kcSub),
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: PrimaryButton(
-                    label: 'Kabul Ediyorum',
-                    height: 48,
-                    onPressed: () => Navigator.pop(context, true),
+                if (onayIste) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 3,
+                    child: PrimaryButton(
+                      label: 'Kabul Ediyorum',
+                      height: 48,
+                      onPressed: () => Navigator.pop(context, true),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ],
@@ -151,18 +161,18 @@ class AydinlatmaMetniLink extends StatelessWidget {
       child: Text.rich(
         TextSpan(
           style: TextStyle(fontSize: 13, color: context.kcSub, height: 1.4),
-          children: const [
-            TextSpan(text: 'Kişisel verileriniz '),
+          children: [
+            const TextSpan(text: 'Kişisel verileriniz '),
             TextSpan(
               text: 'Aydınlatma Metni',
               style: TextStyle(
-                color: AppColors.accent,
+                color: context.kcVurgu,
                 fontWeight: FontWeight.w700,
                 decoration: TextDecoration.underline,
-                decorationColor: AppColors.accent,
+                decorationColor: context.kcVurgu,
               ),
             ),
-            TextSpan(text: ' kapsamında işlenir.'),
+            const TextSpan(text: ' kapsamında işlenir.'),
           ],
         ),
       ),

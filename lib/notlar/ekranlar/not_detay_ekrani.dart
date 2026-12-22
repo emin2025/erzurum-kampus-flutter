@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -5,9 +6,12 @@ import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/durum_gorunumleri.dart';
 import 'package:erzurum_kampus/widgets/kampus_ipucu.dart';
 import 'package:erzurum_kampus/widgets/kampus_toast.dart';
 import 'package:erzurum_kampus/widgets/kampus_ton.dart';
+import 'package:erzurum_kampus/widgets/kisi_avatari.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -37,20 +41,51 @@ class NotDetayEkrani extends StatefulWidget {
 }
 
 class _NotDetayEkraniState extends State<NotDetayEkrani> {
+  static const _ustBoy = 372.0;
+  static const _yavas = 'Bağlantın yavaş; internet gelince tamamlanacak.';
+
+  /// Satıcıya yazarken hazır cümle aynı not için bir kez verilir.
+  static final _taslakVerilenler = <String>{};
+
   final _servis = NotServisi.instance;
-  late final Stream<DersNotu?> _notAkisi = _servis.notuDinle(widget.notId);
-  late final Stream<NotTalebi?> _talepAkisi = _servis.talebimiDinle(
-    widget.notId,
-  );
-  late final Stream<bool> _begeniAkisi = _servis.begendimMi(widget.notId);
-  late final Stream<NotDegerlendirmesi?> _degerlendirmemAkisi = _servis
-      .degerlendirmemiDinle(widget.notId);
+  late Stream<DersNotu?> _notAkisi;
+  late Stream<NotTalebi?> _talepAkisi;
+  late Stream<bool> _begeniAkisi;
+  late Stream<NotDegerlendirmesi?> _degerlendirmemAkisi;
+
+  final _kaydirma = ScrollController();
+
+  /// Kapak yukarı kayıp kaybolduğunda üst çubukta notun adı belirir.
+  final _daraldi = ValueNotifier(false);
 
   bool? _yerelBegeni;
   bool _mesgul = false;
   NotIcerigi? _icerik;
 
   String? get _uid => _servis.uid;
+
+  @override
+  void initState() {
+    super.initState();
+    _bagla();
+    _kaydirma.addListener(
+      () => _daraldi.value = _kaydirma.offset > _ustBoy - kToolbarHeight - 24,
+    );
+  }
+
+  @override
+  void dispose() {
+    _kaydirma.dispose();
+    _daraldi.dispose();
+    super.dispose();
+  }
+
+  void _bagla() {
+    _notAkisi = _servis.notuDinle(widget.notId);
+    _talepAkisi = _servis.talebimiDinle(widget.notId);
+    _begeniAkisi = _servis.begendimMi(widget.notId);
+    _degerlendirmemAkisi = _servis.degerlendirmemiDinle(widget.notId);
+  }
 
   // ── Ekran ──────────────────────────────────────────────────────────────────
 
@@ -60,28 +95,32 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
       stream: _notAkisi,
       initialData: widget.ilk,
       builder: (context, s) {
-        final not = s.data;
+        // Bağlantı koparsa listeden gelen hali ekranda kalır.
+        final not = s.data ?? (s.hasError ? widget.ilk : null);
         if (not == null) {
           if (s.hasError) {
             return _BosSayfa(
-              ikon: Icons.wifi_off_rounded,
-              baslik: 'Not açılamadı',
-              metin: DostcaHata.metin(s.error!),
-            );
-          }
-          if (s.connectionState == ConnectionState.waiting) {
-            return Scaffold(
-              backgroundColor: context.kcBg,
-              appBar: AppBar(backgroundColor: context.kcBg),
-              body: const Center(
-                child: CircularProgressIndicator(color: AppColors.accent),
+              child: KampusDurum.hata(
+                hata: s.error,
+                baslik: 'Not açılamadı',
+                tekrar: () => setState(_bagla),
               ),
             );
           }
-          return const _BosSayfa(
-            ikon: Icons.search_off_rounded,
-            baslik: 'Bu not artık yok',
-            metin: 'Sahibi notu silmiş olabilir.',
+          if (s.connectionState == ConnectionState.waiting) {
+            return const _BosSayfa(
+              child: CircularProgressIndicator(color: AppColors.accent),
+            );
+          }
+          return _BosSayfa(
+            child: KampusDurum(
+              ikon: Icons.search_off_rounded,
+              baslik: 'Bu not artık yok',
+              mesaj: 'Sahibi notu silmiş olabilir.',
+              aksiyonEtiketi: 'Geri dön',
+              aksiyonIkonu: Icons.arrow_back_rounded,
+              aksiyon: () => Navigator.maybePop(context),
+            ),
           );
         }
         return StreamBuilder<NotTalebi?>(
@@ -114,10 +153,32 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     return Scaffold(
       backgroundColor: context.kcBg,
       body: CustomScrollView(
+        controller: _kaydirma,
         slivers: [
           SliverAppBar(
             pinned: true,
-            expandedHeight: 372,
+            expandedHeight: _ustBoy,
+            centerTitle: false,
+            titleSpacing: 6,
+            title: ValueListenableBuilder<bool>(
+              valueListenable: _daraldi,
+              builder: (_, gorunur, child) => AnimatedOpacity(
+                opacity: gorunur ? 1 : 0,
+                duration: const Duration(milliseconds: 160),
+                child: child,
+              ),
+              child: Text(
+                not.baslik,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                ),
+              ),
+            ),
             backgroundColor: const Color(0xFF1E1B4B),
             surfaceTintColor: Colors.transparent,
             foregroundColor: Colors.white,
@@ -186,8 +247,11 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
                       yogun: true,
                     ),
                   ],
-                  const SizedBox(height: 28),
-                  _Degerlendirmeler(not: not, benimki: degerlendirmem),
+                  // Ücretsiz notta puan verilmez; boş bir bölüm gösterilmez.
+                  if (not.satilik || not.degerlendirmeSayisi > 0) ...[
+                    const SizedBox(height: 28),
+                    _Degerlendirmeler(not: not, benimki: degerlendirmem),
+                  ],
                 ],
               ),
             ),
@@ -337,7 +401,7 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     if (benim) {
       if (not.satilik) {
         return [
-          ikincil('Aç', () => _ac(not), ikon: acIkonu),
+          ikincil('Notu aç', () => _ac(not)),
           bosluk,
           ana(
             not.talepSayisi > 0 ? 'Talepler (${not.talepSayisi})' : 'Talepler',
@@ -379,7 +443,7 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
           bosluk,
           ana(
             'Satıcıya yaz',
-            () => _sohbet(not),
+            () => _sohbet(not, durum),
             ikon: Icons.chat_bubble_rounded,
           ),
         ];
@@ -392,11 +456,7 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
               ikon: Icons.star_rounded,
             )
           else
-            ikincil(
-              'Yaz',
-              () => _sohbet(not),
-              ikon: Icons.chat_bubble_outline_rounded,
-            ),
+            ikincil('Satıcıya yaz', () => _sohbet(not, durum)),
           bosluk,
           ana(
             acEtiketi,
@@ -407,7 +467,7 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
         ];
       case TalepDurumu.reddedildi:
         return [
-          ikincil('Satıcıya yaz', () => _sohbet(not)),
+          ikincil('Satıcıya yaz', () => _sohbet(not, durum)),
           if (not.yayinda) ...[
             bosluk,
             ana(
@@ -470,10 +530,13 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
       _icerik = icerik;
       _servis.indirildi(not);
       if (not.fotografli) {
-        await NotGoruntuleyici.ac(
-          context,
-          resimler: icerik.resimler,
-          baslik: not.baslik,
+        // Beklenmez: açıcı kapanırken alttaki düğme "yükleniyor" görünmesin.
+        unawaited(
+          NotGoruntuleyici.ac(
+            context,
+            resimler: icerik.resimler,
+            baslik: not.baslik,
+          ),
         );
       } else {
         await _pdfAc(icerik.pdfUrl!);
@@ -490,16 +553,30 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
   });
 
   Future<void> _pdfAc(String url) async {
-    final uri = Uri.parse(url);
-    var acildi = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!acildi) acildi = await launchUrl(uri);
-    if (!acildi && mounted) {
-      KampusToast.hata(
-        'PDF açılamadı',
-        mesaj: 'Telefonunda PDF açabilen bir uygulama olduğundan emin ol.',
-        context: context,
-      );
+    final uri = Uri.tryParse(url);
+    // iPhone PDF'i uygulamadan çıkmadan gösterir; Android'de telefonun kendi
+    // tarayıcısı ya da PDF uygulaması açılır.
+    final kipler = [
+      if (defaultTargetPlatform == TargetPlatform.iOS)
+        LaunchMode.inAppBrowserView,
+      LaunchMode.externalApplication,
+      LaunchMode.platformDefault,
+    ];
+    if (uri != null) {
+      for (final kip in kipler) {
+        try {
+          if (await launchUrl(uri, mode: kip)) return;
+        } catch (e) {
+          debugPrint('PDF açılamadı ($kip): $e');
+        }
+      }
     }
+    if (!mounted) return;
+    KampusToast.hata(
+      'PDF açılamadı',
+      mesaj: 'Telefonunda PDF açabilen bir uygulama olduğundan emin ol.',
+      context: context,
+    );
   }
 
   Future<void> _talepEt(DersNotu not) async {
@@ -507,21 +584,25 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     final mesaj = await notSayfasiAc<String>(
       context,
       baslik: 'Notu satın al',
-      aciklama: '${not.baslik} · ${NotBicim.fiyat(not.fiyat)}',
+      // Bölünmez boşluk: "120" ile "₺" ayrı satırlara düşmesin.
+      aciklama:
+          '${not.baslik} · '
+          '${NotBicim.fiyat(not.fiyat).replaceAll(' ', '\u00A0')}',
       icerik: (_) => const _TalepFormu(),
     );
     if (mesaj == null || !mounted) return;
+    // Bildirimdeki düğmeye bu sayfa kapandıktan sonra da basılabilir.
+    final nav = Navigator.of(context);
     await _mesgulIken(() async {
       try {
-        await _servis.talepEt(not, mesaj: mesaj);
-        if (!mounted) return;
-        KampusToast.goster(
-          baslik: 'Talebin satıcıya iletildi',
-          mesaj: 'Şimdi satıcıyla mesajlaşıp ödemeyi ayarlayabilirsin.',
-          ton: KampusTon.basari,
+        final ulasti = await _servis.talepEt(not, mesaj: mesaj);
+        KampusToast.basari(
+          ulasti ? 'Talebin satıcıya iletildi' : 'Talebin sırada',
+          mesaj: ulasti
+              ? 'Şimdi satıcıyla mesajlaşıp ödemeyi ayarlayabilirsin.'
+              : 'Bağlantın yavaş; talebin internet gelince satıcıya iletilecek.',
           aksiyonEtiketi: 'Satıcıya yaz',
-          aksiyon: () => _sohbet(not),
-          context: context,
+          aksiyon: () => nav.push(_sohbetSayfasi(not, TalepDurumu.bekliyor)),
         );
       } catch (e) {
         if (mounted) {
@@ -547,10 +628,11 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     if (!evet || !mounted) return;
     await _mesgulIken(() async {
       try {
-        await _servis.talebiGeriCek(not.id);
-        if (mounted) {
-          KampusToast.bilgi('Talebin geri çekildi', context: context);
-        }
+        final ulasti = await _servis.talebiGeriCek(not.id);
+        KampusToast.bilgi(
+          'Talebin geri çekildi',
+          mesaj: ulasti ? null : _yavas,
+        );
       } catch (e) {
         if (mounted) {
           KampusToast.hata(
@@ -574,14 +656,15 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     if (sonuc == null || !mounted) return;
     await _mesgulIken(() async {
       try {
-        await _servis.degerlendir(not, yildiz: sonuc.$1, yorum: sonuc.$2);
-        if (mounted) {
-          KampusToast.basari(
-            'Teşekkürler!',
-            mesaj: 'Değerlendirmen kaydedildi.',
-            context: context,
-          );
-        }
+        final ulasti = await _servis.degerlendir(
+          not,
+          yildiz: sonuc.$1,
+          yorum: sonuc.$2,
+        );
+        KampusToast.basari(
+          'Teşekkürler!',
+          mesaj: ulasti ? 'Değerlendirmen kaydedildi.' : _yavas,
+        );
       } catch (e) {
         if (mounted) {
           KampusToast.hata(
@@ -691,8 +774,12 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     }
   }
 
-  Future<void> _yayin(DersNotu not, {required bool yayinda}) async {
-    if (!yayinda) {
+  Future<void> _yayin(
+    DersNotu not, {
+    required bool yayinda,
+    bool sorma = false,
+  }) async {
+    if (!yayinda && !sorma) {
       final evet = await notOnayi(
         context,
         baslik: 'Yayından kaldır?',
@@ -706,13 +793,11 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     }
     await _mesgulIken(() async {
       try {
-        await _servis.yayinDurumu(not.id, yayinda: yayinda);
-        if (mounted) {
-          KampusToast.basari(
-            yayinda ? 'Not yeniden yayında' : 'Not yayından kaldırıldı',
-            context: context,
-          );
-        }
+        final ulasti = await _servis.yayinDurumu(not.id, yayinda: yayinda);
+        KampusToast.basari(
+          yayinda ? 'Not yeniden yayında' : 'Not yayından kaldırıldı',
+          mesaj: ulasti ? null : _yavas,
+        );
       } catch (e) {
         if (mounted) {
           KampusToast.hata(
@@ -727,6 +812,16 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
 
   Future<void> _sil(DersNotu not) async {
     if (not.satisSayisi > 0) {
+      if (!not.yayinda) {
+        KampusToast.bilgi(
+          'Bu not silinemez',
+          mesaj:
+              '${not.satisSayisi} öğrenci bu notu aldı ve erişimi sürüyor. '
+              'Not zaten yayında değil; başka kimse göremez.',
+          context: context,
+        );
+        return;
+      }
       final kaldir = await notOnayi(
         context,
         baslik: 'Bu not silinemez',
@@ -736,7 +831,7 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
         onay: 'Yayından kaldır',
         ikon: Icons.lock_person_rounded,
       );
-      if (kaldir && mounted && not.yayinda) await _yayin(not, yayinda: false);
+      if (kaldir && mounted) await _yayin(not, yayinda: false, sorma: true);
       return;
     }
     final evet = await notOnayi(
@@ -752,10 +847,9 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     if (!evet || !mounted) return;
     await _mesgulIken(() async {
       try {
-        await _servis.sil(not);
-        if (!mounted) return;
-        KampusToast.basari('Not silindi', context: context);
-        Navigator.pop(context);
+        final ulasti = await _servis.sil(not);
+        KampusToast.basari('Not silindi', mesaj: ulasti ? null : _yavas);
+        if (mounted) Navigator.pop(context);
       } catch (e) {
         if (mounted) {
           KampusToast.hata(
@@ -768,11 +862,31 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
     });
   }
 
-  void _sohbet(DersNotu not) {
+  void _sohbet(DersNotu not, TalepDurumu durum) {
     if (!_girisVar()) return;
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => ChatScreen(hedefUserId: not.userId)),
+    Navigator.push(context, _sohbetSayfasi(not, durum));
+  }
+
+  /// Sohbeti notla ilgili hazır bir cümleyle açar. Mesaj gönderilmez, yazma
+  /// alanına konur; kişi dilediği gibi değiştirir.
+  static Route<void> _sohbetSayfasi(DersNotu not, TalepDurumu durum) {
+    final ad = not.baslik.trim().isEmpty
+        ? 'Notun'
+        : '"${not.baslik.trim()}" notun';
+    final taslak = switch (durum) {
+      TalepDurumu.bekliyor =>
+        'Merhaba, $ad için talep gönderdim. Ödemeyi nasıl yapalım?',
+      TalepDurumu.reddedildi =>
+        'Merhaba, $ad için talebim onaylanmamış. Bir yanlışlık olabilir mi?',
+      _ => null,
+    };
+    final ilkKez =
+        taslak != null && _taslakVerilenler.add('${not.id}/${durum.name}');
+    return MaterialPageRoute(
+      builder: (_) => ChatScreen(
+        hedefUserId: not.userId,
+        teklifMesaj: ilkKez ? taslak : null,
+      ),
     );
   }
 
@@ -790,6 +904,8 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
 
   Future<void> _paylas(DersNotu not) async {
     final etiket = not.satilik ? NotBicim.fiyat(not.fiyat) : 'ücretsiz';
+    // iPad'de paylaşım penceresi ekrandaki bir yere bağlanmak zorunda.
+    final ekran = MediaQuery.sizeOf(context);
     try {
       await SharePlus.instance.share(
         ShareParams(
@@ -797,10 +913,17 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
           text:
               '${not.baslik} ($etiket)\n'
               'Erzurum Kampüs\'te bu ders notuna göz at: $_paylasimAdresi${not.id}',
+          sharePositionOrigin: Rect.fromLTWH(ekran.width - 120, 40, 44, 44),
         ),
       );
     } catch (e) {
       debugPrint('Paylaşılamadı: $e');
+      if (!mounted) return;
+      KampusToast.hata(
+        'Paylaşım açılamadı',
+        mesaj: '"Bağlantıyı kopyala" ile alıp kendin de gönderebilirsin.',
+        context: context,
+      );
     }
   }
 
@@ -816,10 +939,10 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
           VoidCallback onTap, {
           bool tehlikeli = false,
         }) {
-          final renk = tehlikeli ? AppColors.error : c.kcText;
+          final renk = tehlikeli ? c.kcHata : c.kcText;
           return ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            leading: Icon(ikon, color: tehlikeli ? AppColors.error : c.kcSub),
+            leading: Icon(ikon, color: tehlikeli ? c.kcHata : c.kcSub),
             title: Text(
               metin,
               style: TextStyle(color: renk, fontWeight: FontWeight.w600),
@@ -898,15 +1021,10 @@ class _NotDetayEkraniState extends State<NotDetayEkrani> {
 //  Parçalar
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Not gelmeden önce ya da gösterilemediğinde: geri düğmeli sade sayfa.
 class _BosSayfa extends StatelessWidget {
-  const _BosSayfa({
-    required this.ikon,
-    required this.baslik,
-    required this.metin,
-  });
-  final IconData ikon;
-  final String baslik;
-  final String metin;
+  const _BosSayfa({required this.child});
+  final Widget child;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -916,44 +1034,7 @@ class _BosSayfa extends StatelessWidget {
       surfaceTintColor: Colors.transparent,
     ),
     body: Center(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(36, 0, 36, 80),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(ikon, size: 52, color: context.kcMuted),
-            const SizedBox(height: 16),
-            Text(
-              baslik,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
-                color: context.kcText,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              metin,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 14.5,
-                height: 1.5,
-                color: context.kcSub,
-              ),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: 180,
-              child: NotButonu(
-                etiket: 'Geri dön',
-                ikincil: true,
-                onPressed: () => Navigator.pop(context),
-              ),
-            ),
-          ],
-        ),
-      ),
+      child: Padding(padding: const EdgeInsets.only(bottom: 56), child: child),
     ),
   );
 }
@@ -1244,9 +1325,7 @@ class _Baslik extends StatelessWidget {
                   ? Icons.photo_library_rounded
                   : Icons.picture_as_pdf_rounded,
               renk: context.kcSub,
-              zemin: context.kcSurf2.withValues(
-                alpha: context.isDark ? 1 : 0.8,
-              ),
+              zemin: context.kcSurf2,
               buyuk: true,
             ),
             if (n.donem.isNotEmpty)
@@ -1254,9 +1333,7 @@ class _Baslik extends StatelessWidget {
                 metin: n.donem,
                 ikon: Icons.event_note_rounded,
                 renk: context.kcSub,
-                zemin: context.kcSurf2.withValues(
-                  alpha: context.isDark ? 1 : 0.8,
-                ),
+                zemin: context.kcSurf2,
                 buyuk: true,
               ),
           ],
@@ -1335,29 +1412,32 @@ class _Sayilar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          hucre(
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(
-                  Icons.star_rounded,
-                  size: 18,
-                  color: NotRenkleri.yildiz,
-                ),
-                const SizedBox(width: 3),
-                Text(
-                  n.degerlendirmeSayisi > 0
-                      ? NotBicim.puan(n.degerlendirmeOrt)
-                      : '–',
-                  style: sayi(),
-                ),
-              ],
+          // Ücretsiz notlar puanlanmaz.
+          if (n.satilik || n.degerlendirmeSayisi > 0) ...[
+            hucre(
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(
+                    Icons.star_rounded,
+                    size: 18,
+                    color: NotRenkleri.yildiz,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    n.degerlendirmeSayisi > 0
+                        ? NotBicim.puan(n.degerlendirmeOrt)
+                        : '–',
+                    style: sayi(),
+                  ),
+                ],
+              ),
+              n.degerlendirmeSayisi > 0
+                  ? '${n.degerlendirmeSayisi} değerlendirme'
+                  : 'Henüz puan yok',
             ),
-            n.degerlendirmeSayisi > 0
-                ? '${n.degerlendirmeSayisi} değerlendirme'
-                : 'Henüz puan yok',
-          ),
-          ayrac(),
+            ayrac(),
+          ],
           hucre(Text(NotBicim.sayi(n.begeniSayisi), style: sayi()), 'beğeni'),
           ayrac(),
           n.satilik
@@ -1415,8 +1495,8 @@ class _AcilirMetinState extends State<_AcilirMetin> {
             onPressed: () => setState(() => _acik = !_acik),
             style: TextButton.styleFrom(
               padding: EdgeInsets.zero,
-              minimumSize: const Size(44, 36),
-              foregroundColor: AppColors.accent,
+              minimumSize: const Size(44, 40),
+              foregroundColor: context.kcVurgu,
             ),
             child: Text(
               _acik ? 'Daha az göster' : 'Devamını oku',
@@ -1436,7 +1516,7 @@ class _Etiket extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
     decoration: BoxDecoration(
-      color: context.isDark ? const Color(0xFF1E1B4B) : AppColors.accentSoft,
+      color: context.kcVurguZemin,
       borderRadius: BorderRadius.circular(8),
     ),
     child: Text(
@@ -1444,7 +1524,7 @@ class _Etiket extends StatelessWidget {
       style: TextStyle(
         fontSize: 12.5,
         fontWeight: FontWeight.w600,
-        color: context.isDark ? const Color(0xFFA5B4FC) : AppColors.accent,
+        color: context.kcVurgu,
       ),
     ),
   );
@@ -1521,7 +1601,7 @@ class _BuNotta extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(ikon, size: 18, color: AppColors.accent),
+                  Icon(ikon, size: 18, color: context.kcVurgu),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -1598,7 +1678,11 @@ class _SaticiKartiState extends State<_SaticiKarti> {
                 children: [
                   Row(
                     children: [
-                      NotAvatari(ad: ad, foto: silinmis ? '' : foto, boyut: 46),
+                      KisiAvatari(
+                        ad: silinmis ? null : ad,
+                        url: silinmis ? null : foto,
+                        boyut: 46,
+                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -1620,18 +1704,24 @@ class _SaticiKartiState extends State<_SaticiKarti> {
                                 children: [
                                   NotYildizlari(puan: o.puan, boyut: 14),
                                   const SizedBox(width: 6),
-                                  Text(
-                                    '${NotBicim.puan(o.puan)} · ${o.puanSayisi} değerlendirme',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: context.kcSub,
+                                  Flexible(
+                                    child: Text(
+                                      '${NotBicim.puan(o.puan)} · ${o.puanSayisi} değerlendirme',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: context.kcSub,
+                                      ),
                                     ),
                                   ),
                                 ],
                               )
                             else
                               Text(
-                                'Satıcı olarak henüz değerlendirilmedi',
+                                widget.not.satilik
+                                    ? 'Satıcı olarak henüz değerlendirilmedi'
+                                    : 'Profiline git',
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   color: context.kcSub,
@@ -1652,26 +1742,24 @@ class _SaticiKartiState extends State<_SaticiKarti> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: context.isDark
-                            ? const Color(0xFF3A1414)
-                            : AppColors.errorSoft,
+                        color: context.kcHataZemin,
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: const Row(
+                      child: Row(
                         children: [
                           Icon(
                             Icons.warning_amber_rounded,
                             size: 18,
-                            color: AppColors.error,
+                            color: context.kcHata,
                           ),
-                          SizedBox(width: 8),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'Bu satıcı hakkında farklı alıcılardan sorun bildirimleri var.',
                               style: TextStyle(
                                 fontSize: 12.5,
                                 height: 1.35,
-                                color: AppColors.error,
+                                color: context.kcHata,
                               ),
                             ),
                           ),
@@ -1699,8 +1787,10 @@ class _Degerlendirmeler extends StatefulWidget {
 }
 
 class _DegerlendirmelerState extends State<_Degerlendirmeler> {
-  late final Stream<List<NotDegerlendirmesi>> _akis = NotServisi.instance
-      .degerlendirmeleriDinle(widget.not.id);
+  late Stream<List<NotDegerlendirmesi>> _akis = _yeniAkis();
+
+  Stream<List<NotDegerlendirmesi>> _yeniAkis() =>
+      NotServisi.instance.degerlendirmeleriDinle(widget.not.id);
 
   @override
   Widget build(BuildContext context) {
@@ -1733,10 +1823,27 @@ class _DegerlendirmelerState extends State<_Degerlendirmeler> {
           builder: (context, s) {
             final liste = s.data ?? const <NotDegerlendirmesi>[];
             if (liste.isEmpty) {
+              if (n.degerlendirmeSayisi > 0) {
+                if (s.hasError) {
+                  return KampusDurum.hata(
+                    hata: s.error,
+                    baslik: 'Değerlendirmeler yüklenemedi',
+                    tekrar: () => setState(() => _akis = _yeniAkis()),
+                    yogun: true,
+                  );
+                }
+                if (!s.hasData) {
+                  return const IskeletNabzi(
+                    child: IskeletKutu(
+                      en: double.infinity,
+                      boy: 92,
+                      yaricap: 14,
+                    ),
+                  );
+                }
+              }
               return Text(
-                n.satilik
-                    ? 'Henüz değerlendirme yok. Notu alanlar puan verebilir.'
-                    : 'Değerlendirmeler satın alınan notlar içindir.',
+                'Henüz değerlendirme yok. Notu alanlar puan verebilir.',
                 style: TextStyle(
                   fontSize: 14,
                   color: context.kcSub,
@@ -1765,7 +1872,7 @@ class _DegerlendirmelerState extends State<_Degerlendirmeler> {
                         children: [
                           Row(
                             children: [
-                              NotAvatari(ad: d.ad, foto: d.foto, boyut: 30),
+                              KisiAvatari(ad: d.ad, url: d.foto, boyut: 30),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
@@ -1891,18 +1998,14 @@ class _AdimSatiri extends StatelessWidget {
           height: 28,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: context.isDark
-                ? const Color(0xFF1E1B4B)
-                : AppColors.accentSoft,
+            color: context.kcVurguZemin,
             shape: BoxShape.circle,
           ),
           child: Text(
             '$no',
             style: TextStyle(
               fontWeight: FontWeight.w800,
-              color: context.isDark
-                  ? const Color(0xFFA5B4FC)
-                  : AppColors.accent,
+              color: context.kcVurgu,
             ),
           ),
         ),
@@ -2047,8 +2150,9 @@ class _DegerlendirmeFormuState extends State<_DegerlendirmeFormu> {
             );
           }),
         ),
+        // Yıldız seçilmeden önce de yeri dursun ki pencere zıplamasın.
         SizedBox(
-          height: 22,
+          height: MediaQuery.textScalerOf(context).scale(22),
           child: Center(
             child: Text(
               _anlamlar[_yildiz],
@@ -2145,7 +2249,7 @@ class _SebepFormuState extends State<_SebepFormu> {
         const SizedBox(height: 8),
         NotButonu(
           etiket: widget.dugme,
-          renk: AppColors.error,
+          renk: const Color(0xFFDC2626),
           onPressed: _secili == null
               ? null
               : () => Navigator.pop(context, (_secili!, _aciklama.text)),

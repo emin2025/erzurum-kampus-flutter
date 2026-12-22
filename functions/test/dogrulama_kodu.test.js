@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   kodUret, kodOzeti, kodEsit, gonderimIzni, ipIzni, kodDurumu, epostaIcerigi,
-  epostaAnahtari, epostaGecerli, BEKLEME_SN, SAATLIK_GONDERIM, IP_SAATLIK, EN_FAZLA_DENEME,
+  epostaAnahtari, epostaGecerli, istemciIp, BEKLEME_SN, SAATLIK_GONDERIM, IP_SAATLIK, EN_FAZLA_DENEME,
 } from '../dogrulama_kodu.js';
 
 const DK = 60 * 1000;
@@ -47,6 +47,15 @@ test('IP sınırı', () => {
   const r = ipIzni({ anlar: dolu.slice(1) }, t);
   assert.equal(r.izin, true);
   assert.equal(r.anlar.length, IP_SAATLIK);
+});
+
+test('istemci IP: sahte X-Forwarded-For işe yaramaz', () => {
+  const ist = (h) => ({ headers: { 'x-forwarded-for': h }, ip: '9.9.9.9' });
+  assert.equal(istemciIp(ist('1.1.1.1, 88.2.3.4')), '88.2.3.4');
+  assert.equal(istemciIp(ist('7.7.7.7,88.2.3.4')), '88.2.3.4');
+  assert.equal(istemciIp(ist('88.2.3.4')), '88.2.3.4');
+  assert.equal(istemciIp({ headers: {}, socket: { remoteAddress: '127.0.0.1' } }), '127.0.0.1');
+  assert.equal(istemciIp(undefined), null);
 });
 
 test('kod durumu: doğru, yanlış, süre, kilit, amaç', () => {

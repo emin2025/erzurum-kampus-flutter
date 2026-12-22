@@ -565,6 +565,7 @@ class GirisBaglantisi extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Center(
               widthFactor: 1,
+              heightFactor: 1,
               child: Text.rich(
                 TextSpan(
                   children: [

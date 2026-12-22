@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:erzurum_kampus/screens/FilterOptions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
@@ -12,10 +13,14 @@ import 'package:uuid/uuid.dart';
 // ─────────────────────────────────────────────────────────────────────────────
 //  PostUploadService — ilan medyasını Storage'a, ilanı Firestore'a yazar
 //
-//  • Medya 3'lü paralel yüklenir; ilerleme bayt bazında raporlanır.
+//  • Medya 3'lü paralel yüklenir; ilerleme bayt bazında raporlanır ve
+//    yükleme istenirse durdurulabilir (YuklemeIptali).
+//  • Fotoğraf ve videonun içindeki konum/cihaz bilgisi cihazda silinir.
 //  • Bir dosya bile başarısız olursa kalan yüklemeler iptal edilir ve
 //    yüklenenler silinir (Storage'da sahipsiz dosya kalmaz).
-//  • Firestore kaydı başarısız olursa yüklenen medya geri alınır.
+//  • Firestore kaydı reddedilirse yüklenen medya geri alınır. Bağlantı tam
+//    kayıt anında koparsa ilan sırada bekler (YayinSonucu.kuyrukta) ve
+//    internet gelince kendiliğinden yayınlanır; ekran takılı kalmaz.
 //  • Düzenlemede eski medya ancak kayıt BAŞARILI olduktan sonra silinir.
 //  • Düzenleme ilanın yayın tarihini değiştirmez (akışta öne zıplamaz);
 //    değişiklik zamanı 'guncellenmeTarihi' alanına yazılır.
@@ -67,9 +72,9 @@ class IlanVerisi {
   bool get kayipEsya => paylasimTuru == PostType.kayipEsya;
   bool get koordinatVar => konumLat != null && konumLng != null;
 
-  /// Önceki sürümlerle birebir aynı alanlar. 'fiyat' metin olarak kalır
-  /// ("1500" ya da "-"): teklif ekranı bu alanı double.tryParse ile okur.
-  Map<String, dynamic> temelAlanlar() => {
+  /// Eski sürümlerin de okuduğu alanlar. 'fiyat' metin olarak kalır
+  /// ("1500" ya da "-"): eski teklif ekranı onu double.tryParse ile okur.
+  Map<String, dynamic> alanlar() => {
         'paylasimTuru'   : paylasimTuru,
         'kategori'       : kategori,
         'altKategori'    : altKategori,
@@ -81,10 +86,6 @@ class IlanVerisi {
         'universite'     : universite,
         'etiketler'      : etiketler,
         'kayipEsyaSahibi': kayipEsyaSahibi,
-      };
-
-  /// Bu sürümle gelen alanlar.
-  Map<String, dynamic> yeniAlanlar() => {
         if (kayipEsya && kayipTuru != null) 'kayipTuru': kayipTuru,
         if (fiyat != null) 'fiyatSayi': fiyat,
       };
@@ -119,11 +120,38 @@ enum YuklemeAsamasi { medya, kayit }
 /// [oran] 0–1 arası; [asama] medya yüklemesi mi, Firestore kaydı mı.
 typedef YuklemeIlerlemesi = void Function(double oran, YuklemeAsamasi asama);
 
+/// Süren yüklemeyi durdurmak için ekranın elindeki düğme. Yalnızca medya
+/// yüklenirken işe yarar; kayıt başladıktan sonra ilan zaten yayındadır.
+class YuklemeIptali {
+  final Set<UploadTask> _gorevler = {};
+  bool _istendi = false;
+
+  bool get istendi => _istendi;
+
+  void iptalEt() {
+    _istendi = true;
+    for (final g in _gorevler) {
+      g.cancel().ignore();
+    }
+  }
+
+  void _denetle() {
+    if (_istendi) throw PostYuklemeHatasi.iptal;
+  }
+}
+
 class YayinSonucu {
-  const YayinSonucu({required this.postId, required this.resimUrlleri});
+  const YayinSonucu({
+    required this.postId,
+    required this.resimUrlleri,
+    this.kuyrukta = false,
+  });
 
   final String postId;
   final List<String> resimUrlleri;
+
+  /// Kayıt henüz sunucuya ulaşmadı; bağlantı gelince gönderilecek.
+  final bool kuyrukta;
 
   String? get kapakResmi => resimUrlleri.isEmpty ? null : resimUrlleri.first;
 }
@@ -135,6 +163,12 @@ class PostYuklemeHatasi implements Exception {
   final String baslik;
   final String mesaj;
   final Object? neden;
+
+  /// Kullanıcı yüklemeyi kendisi durdurdu.
+  static const iptal = PostYuklemeHatasi(
+    'Yükleme durduruldu',
+    'Girdiğin bilgiler yerinde duruyor; hazır olunca yeniden yayınlayabilirsin.',
+  );
 
   static const _baglanti = PostYuklemeHatasi(
     'İnternet bağlantısı yok',
@@ -192,25 +226,29 @@ class PostYuklemeHatasi implements Exception {
 // ═════════════════════════════════════════════════════════════════════════════
 
 class PostUploadService {
-  PostUploadService._();
-  static final PostUploadService instance = PostUploadService._();
+  PostUploadService({FirebaseFirestore? db, FirebaseStorage? depo, String? uid})
+      : _verilenDb = db,
+        _verilenDepo = depo,
+        _verilenUid = uid;
 
-  final _db      = FirebaseFirestore.instance;
-  final _storage = FirebaseStorage.instance;
-  final _auth    = FirebaseAuth.instance;
-  final _uuid    = const Uuid();
+  static final PostUploadService instance = PostUploadService();
+
+  // Testler sahte servislerini verebilsin diye dışarıdan alınabilir.
+  final FirebaseFirestore? _verilenDb;
+  final FirebaseStorage? _verilenDepo;
+  final String? _verilenUid;
+
+  FirebaseFirestore get _db => _verilenDb ?? FirebaseFirestore.instance;
+  FirebaseStorage get _storage => _verilenDepo ?? FirebaseStorage.instance;
+  final _uuid = const Uuid();
 
   static const int _esZamanliYukleme = 3;
 
-  /// Eski sürümün düzenlemede güncellediği alanlar — Firestore kuralları yeni
-  /// alanları henüz tanımıyorsa yedek olarak yalnızca bunlar yazılır.
-  static const _eskiGuncellemeAlanlari = {
-    'konum', 'konumLat', 'konumLng', 'fiyat', 'aciklama', 'kategori',
-    'altKategori', 'resimler', 'videolar', 'video_resim',
-  };
+  /// Giriş yapmış kullanıcı (yoksa null).
+  String? get uid => _verilenUid ?? FirebaseAuth.instance.currentUser?.uid;
 
   String _uidGerekli() {
-    final uid = _auth.currentUser?.uid;
+    final uid = this.uid;
     if (uid == null) {
       throw const PostYuklemeHatasi(
           'Oturumun kapanmış', 'Tekrar giriş yapıp deneyebilirsin; bilgilerin yerinde duruyor.');
@@ -227,42 +265,34 @@ class PostUploadService {
     required List<ResimGirdisi> resimler,
     required List<VideoGirdisi> videolar,
     YuklemeIlerlemesi? onIlerleme,
+    YuklemeIptali? iptal,
   }) async {
     try {
       final uid    = _uidGerekli();
       final docRef = _db.collection('Posts').doc();
 
       final medya = await _medyayiYukle(
-        uid: uid, resimler: resimler, videolar: videolar, onIlerleme: onIlerleme);
+        uid: uid, resimler: resimler, videolar: videolar, onIlerleme: onIlerleme, iptal: iptal);
       onIlerleme?.call(1, YuklemeAsamasi.kayit);
 
-      final temel = <String, dynamic>{
-        'documentId' : docRef.id,
-        'userId'     : uid,
-        'tarih'      : FieldValue.serverTimestamp(),
-        ...veri.temelAlanlar(),
-        if (veri.koordinatVar) 'konumLat': veri.konumLat,
-        if (veri.koordinatVar) 'konumLng': veri.konumLng,
-        'resimler'   : medya.resimler,
-        'videolar'   : medya.videolar,
-        'video_resim': medya.kapaklar,
-      };
-      final yeni = <String, dynamic>{
-        'durum': IlanDurumu.aktif,
-        ...veri.yeniAlanlar(),
-      };
+      final kuyrukta = await _kaydet(
+        docRef.set({
+          'documentId' : docRef.id,
+          'userId'     : uid,
+          'tarih'      : FieldValue.serverTimestamp(),
+          'durum'      : IlanDurumu.aktif,
+          ...veri.alanlar(),
+          if (veri.koordinatVar) 'konumLat': veri.konumLat,
+          if (veri.koordinatVar) 'konumLng': veri.konumLng,
+          'resimler'   : medya.resimler,
+          'videolar'   : medya.videolar,
+          'video_resim': medya.kapaklar,
+        }),
+        medya,
+      );
 
-      try {
-        await _yeniAlanlarlaYaz(
-          yeniIle: () => docRef.set({...temel, ...yeni}),
-          eskiIle: () => docRef.set(temel),
-        );
-      } catch (_) {
-        await medya.geriAl();
-        rethrow;
-      }
-
-      return YayinSonucu(postId: docRef.id, resimUrlleri: medya.resimler);
+      return YayinSonucu(
+          postId: docRef.id, resimUrlleri: medya.resimler, kuyrukta: kuyrukta);
     } catch (e) {
       throw PostYuklemeHatasi.from(e);
     }
@@ -278,11 +308,12 @@ class PostUploadService {
     required List<ResimGirdisi> resimler,
     required List<VideoGirdisi> videolar,
     YuklemeIlerlemesi? onIlerleme,
+    YuklemeIptali? iptal,
   }) async {
     try {
       final uid    = _uidGerekli();
       final docRef = _db.collection('Posts').doc(postId);
-      final snap   = await docRef.get();
+      final snap   = await docRef.get().timeout(const Duration(seconds: 12));
       if (!snap.exists) {
         throw const PostYuklemeHatasi('İlan bulunamadı', 'Silinmiş ya da kaldırılmış olabilir.');
       }
@@ -293,48 +324,33 @@ class PostUploadService {
       }
 
       final medya = await _medyayiYukle(
-        uid: uid, resimler: resimler, videolar: videolar, onIlerleme: onIlerleme);
+        uid: uid, resimler: resimler, videolar: videolar, onIlerleme: onIlerleme, iptal: iptal);
       onIlerleme?.call(1, YuklemeAsamasi.kayit);
 
       // İlan türü yayından sonra değişmez; yayın tarihi korunur.
-      final temel = <String, dynamic>{
-        ...veri.temelAlanlar()..remove('paylasimTuru'),
+      final yazma = docRef.update({
+        ...veri.alanlar()..remove('paylasimTuru'),
         // Pin kaldırıldıysa eski koordinat da silinsin (eskiden kalıyordu).
         'konumLat'   : veri.koordinatVar ? veri.konumLat : FieldValue.delete(),
         'konumLng'   : veri.koordinatVar ? veri.konumLng : FieldValue.delete(),
         'resimler'   : medya.resimler,
         'videolar'   : medya.videolar,
         'video_resim': medya.kapaklar,
-      };
-      final yeni = <String, dynamic>{
-        ...veri.yeniAlanlar(),
         'guncellenmeTarihi': FieldValue.serverTimestamp(),
-      };
+      });
+      final kuyrukta = await _kaydet(yazma, medya);
 
-      try {
-        await _yeniAlanlarlaYaz(
-          yeniIle: () => docRef.update({...temel, ...yeni}),
-          eskiIle: () => docRef.update({
-            for (final e in temel.entries)
-              if (_eskiGuncellemeAlanlari.contains(e.key)) e.key: e.value,
-          }),
-        );
-      } catch (_) {
-        await medya.geriAl();
-        rethrow;
-      }
-
-      // Kayıt başarılı → artık kullanılmayan eski dosyaları temizle.
+      // Artık kullanılmayan eski dosyalar ancak kayıt sunucuya ulaşınca
+      // silinir: yoksa herkes bir süre kırık fotoğraf görürdü.
       final kalanlar = {...medya.resimler, ...medya.videolar, ...medya.kapaklar};
-      for (final alan in const ['resimler', 'videolar', 'video_resim']) {
-        final liste = eski[alan];
-        if (liste is! List) continue;
-        for (final url in liste.map((e) => e.toString())) {
+      yazma.then((_) {
+        for (final url in _medyaUrlleri(eski)) {
           if (!kalanlar.contains(url)) _urlSil(url);
         }
-      }
+      }).ignore();
 
-      return YayinSonucu(postId: postId, resimUrlleri: medya.resimler);
+      return YayinSonucu(
+          postId: postId, resimUrlleri: medya.resimler, kuyrukta: kuyrukta);
     } catch (e) {
       throw PostYuklemeHatasi.from(e);
     }
@@ -357,21 +373,14 @@ class PostUploadService {
   //  Yardımcılar
   // ══════════════════════════════════════════════════════════════════════════
 
-  /// Yeni alanlarla yazmayı dener. Firestore kuralları yeni alanlara henüz
-  /// izin vermiyorsa (permission-denied) eski alan setiyle bir kez daha dener;
-  /// böylece kurallar güncellenene kadar ilan verme asla kırılmaz.
-  Future<void> _yeniAlanlarlaYaz({
-    required Future<void> Function() yeniIle,
-    required Future<void> Function() eskiIle,
-  }) async {
+  /// Kaydın sunucuya ulaşmasını bekler; reddedilirse yüklenen medyayı geri
+  /// alır. Bağlantı koptuysa beklemeyi bırakır ve true döner (sırada).
+  Future<bool> _kaydet(Future<void> yazma, _YuklenenMedya medya) async {
     try {
-      await yeniIle();
-    } on FirebaseException catch (e) {
-      if (e.code != 'permission-denied') rethrow;
-      debugPrint('Firestore kuralları yeni ilan alanlarını reddetti; eski alan '
-          'setiyle yazılıyor. Kurallara ekleyin: durum, kayipTuru, fiyatSayi, '
-          'guncellenmeTarihi, esyaDurumu, hedefKitle, universite, etiketler, kayipEsyaSahibi');
-      await eskiIle();
+      return !await DostcaHata.yaz(yazma);
+    } catch (_) {
+      await medya.geriAl();
+      rethrow;
     }
   }
 
@@ -380,6 +389,7 @@ class PostUploadService {
     required List<ResimGirdisi> resimler,
     required List<VideoGirdisi> videolar,
     YuklemeIlerlemesi? onIlerleme,
+    YuklemeIptali? iptal,
   }) async {
     // Her ilan için benzersiz klasör: eş zamanlı yüklemeler çakışmaz.
     final klasor = '${uid}_${_uuid.v4()}';
@@ -413,7 +423,7 @@ class PostUploadService {
       videoParcalari.add((video, kapak));
     }
 
-    await _paralelYukle(parcalar, onIlerleme);
+    await _paralelYukle(parcalar, onIlerleme, iptal);
 
     final resimUrl = <String>[];
     for (var i = 0; i < resimler.length; i++) {
@@ -441,7 +451,10 @@ class PostUploadService {
   }
 
   Future<void> _paralelYukle(
-      List<_YuklemeParcasi> parcalar, YuklemeIlerlemesi? onIlerleme) async {
+    List<_YuklemeParcasi> parcalar,
+    YuklemeIlerlemesi? onIlerleme,
+    YuklemeIptali? iptal,
+  ) async {
     if (parcalar.isEmpty) {
       onIlerleme?.call(1, YuklemeAsamasi.medya);
       return;
@@ -460,38 +473,36 @@ class PostUploadService {
 
     var sira = 0;
     var hataOldu = false;
-    final aktifGorevler = <UploadTask>{};
+    final durdurucu = iptal ?? YuklemeIptali();
+    final aktifGorevler = durdurucu._gorevler;
 
     Future<void> isci() async {
       while (!hataOldu) {
+        durdurucu._denetle();
         final index = sira++;
         if (index >= parcalar.length) return;
         final p = parcalar[index];
 
-        final gorev = _storage.ref(p.yol).putFile(
-              p.dosya,
-              SettableMetadata(
-                contentType: _icerikTuru(p.yol),
-                // Dosya adları benzersiz (uuid) → uzun süre önbelleklenebilir.
-                cacheControl: 'public, max-age=31536000',
-              ),
-            );
-        aktifGorevler.add(gorev);
-        final abonelik = gorev.snapshotEvents.listen(
-          (s) {
-            p.aktarilan = s.bytesTransferred;
-            bildir();
-          },
-          onError: (_) {},
-        );
-
+        UploadTask? gorev;
+        StreamSubscription<TaskSnapshot>? abonelik;
         try {
+          gorev = _yuklemeyiBaslat(p);
+          if (hataOldu || durdurucu.istendi) gorev.cancel().ignore();
+          aktifGorevler.add(gorev);
+          abonelik = gorev.snapshotEvents.listen(
+            (s) {
+              p.aktarilan = s.bytesTransferred;
+              bildir();
+            },
+            onError: (_) {},
+          );
           final snap = await gorev;
           p.ref = snap.ref;
           p.aktarilan = p.boyut;
           bildir();
           p.url = await snap.ref.getDownloadURL();
         } catch (_) {
+          if (durdurucu.istendi) throw PostYuklemeHatasi.iptal;
           if (!hataOldu) {
             hataOldu = true;
             for (final g in aktifGorevler) {
@@ -501,7 +512,7 @@ class PostUploadService {
           rethrow;
         } finally {
           aktifGorevler.remove(gorev);
-          await abonelik.cancel();
+          await abonelik?.cancel();
         }
       }
     }
@@ -511,12 +522,23 @@ class PostUploadService {
         math.min(_esZamanliYukleme, parcalar.length),
         (_) => isci(),
       ));
+      durdurucu._denetle();
     } catch (_) {
       for (final p in parcalar) {
         p.ref?.delete().ignore();
       }
       rethrow;
     }
+  }
+
+  UploadTask _yuklemeyiBaslat(_YuklemeParcasi p) {
+    final ref   = _storage.ref(p.yol);
+    final bilgi = SettableMetadata(
+      contentType: _icerikTuru(p.yol),
+      // Dosya adları benzersiz (uuid) → uzun süre önbelleklenebilir.
+      cacheControl: 'public, max-age=31536000',
+    );
+    return ref.putFile(p.dosya, bilgi);
   }
 
   static String _uzanti(File dosya, String varsayilan) {
@@ -566,13 +588,7 @@ class PostUploadService {
   /// zaten silinmiş olabilir). Hesap silmede de kullanılır: silinen
   /// kullanıcının fotoğrafları bağlantıyla erişilebilir hâlde kalmasın.
   Future<void> ilanMedyasiniSil(Map<String, dynamic> ilan) async {
-    final urller = <String>{
-      for (final alan in const ['resimler', 'videolar', 'video_resim'])
-        if (ilan[alan] case final List<dynamic> liste)
-          for (final url in liste)
-            if (url is String && url.startsWith('http')) url,
-    };
-    await Future.wait(urller.map((url) async {
+    await Future.wait(_medyaUrlleri(ilan).map((url) async {
       try {
         await _storage.refFromURL(url).delete();
       } catch (e) {
@@ -580,6 +596,13 @@ class PostUploadService {
       }
     }));
   }
+
+  static Set<String> _medyaUrlleri(Map<String, dynamic> ilan) => {
+        for (final alan in const ['resimler', 'videolar', 'video_resim'])
+          if (ilan[alan] case final List<dynamic> liste)
+            for (final url in liste)
+              if (url is String && url.startsWith('http')) url,
+      };
 }
 
 class _YuklemeParcasi {

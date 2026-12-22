@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/dostca_hata.dart';
+import '../../core/sayfa_yonlendirici.dart';
 import '../../screens/feed_screen.dart';
 import '../../services/legal_service.dart';
 import '../../widgets/kampus_bildirim.dart';
@@ -149,6 +151,7 @@ class _GirisEkraniState extends State<GirisEkrani>
   @override
   void initState() {
     super.initState();
+    SayfaYonlendirici.girisAcildi(this);
     if (widget.eposta case final e? when e.isNotEmpty) {
       _eposta.text = e;
       _dogrulamaUyarisi = true;
@@ -218,6 +221,7 @@ class _GirisEkraniState extends State<GirisEkrani>
 
   @override
   void dispose() {
+    SayfaYonlendirici.girisKapandi(this);
     _acilis.dispose();
     _mod.dispose();
     _klavye.dispose();
@@ -249,6 +253,8 @@ class _GirisEkraniState extends State<GirisEkrani>
       ),
       (_) => false,
     );
+    // Bildirim ya da bağlantıyla istenen sayfa akışın üstünde açılsın.
+    SayfaYonlendirici.girisKapandi(this);
   }
 
   /// Açılışta ekrana dokunulursa animasyon hızla sonuna atlar.
@@ -438,16 +444,17 @@ class _GirisEkraniState extends State<GirisEkrani>
       await yap();
     } on GirisHatasi catch (e) {
       if (mounted) {
-        KampusToast.hata(
-          islem == _Islem.eposta && _kayitMi
-              ? 'Hesap oluşturulamadı'
-              : 'Giriş yapılamadı',
-          mesaj: e.mesaj,
-        );
+        KampusToast.hata(switch (islem) {
+          _Islem.eposta when _kayitMi => 'Hesap oluşturulamadı',
+          _Islem.dogrulama => 'Bağlantı gönderilemedi',
+          _Islem.kod => 'Kod gönderilemedi',
+          _ => 'Giriş yapılamadı',
+        }, mesaj: e.mesaj);
       }
     } catch (e) {
+      debugPrint('Giriş işlemi ($islem): $e');
       if (mounted) {
-        KampusToast.hata('Bir şeyler ters gitti', mesaj: e.toString());
+        KampusToast.hata('Bir şeyler ters gitti', mesaj: DostcaHata.metin(e));
       }
     } finally {
       if (mounted && !_gecildi) setState(() => _islem = null);
@@ -604,6 +611,9 @@ class _GirisEkraniState extends State<GirisEkrani>
         sonuc = await _servis.epostaIleGir(eposta, s);
       } on GirisHatasi catch (e) {
         hata = e.mesaj;
+      } catch (e) {
+        debugPrint('Koddan sonra giriş: $e');
+        hata = DostcaHata.metin(e);
       }
     }
     if (!mounted) return;

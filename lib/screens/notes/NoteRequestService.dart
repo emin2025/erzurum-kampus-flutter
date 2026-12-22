@@ -1,134 +1,167 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:erzurum_kampus/core/dostca_hata.dart';
+import 'package:erzurum_kampus/core/turkce.dart';
+import 'package:erzurum_kampus/notlar/not_servisi.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:uuid/uuid.dart';
-import 'package:erzurum_kampus/services/profil_fotografi.dart';
+import 'package:flutter/foundation.dart';
 
 import 'NoteRequestModel.dart';
 
+/// Yeni isteğin sonucu.
+enum IstekSonucu {
+  acildi,
+
+  /// Bağlantı yok; internet gelince kendiliğinden paylaşılacak.
+  sirada,
+
+  /// Aynı ders için bekleyen isteği zaten var.
+  zatenVar,
+
+  /// Aynı anda açık tutulabilecek istek sayısına ulaştı.
+  sinirDoldu,
+}
+
+/// İsteği karşılamanın sonucu.
+enum KarsilamaSonucu { tamam, baskasiKarsiladi, istekSilinmis }
+
+/// Not isteklerinin okuma/yazma işleri.
 class NoteRequestService {
-  static final NoteRequestService instance = NoteRequestService._();
-  NoteRequestService._();
+  NoteRequestService({FirebaseFirestore? db, FirebaseAuth? auth})
+      : _db = db ?? FirebaseFirestore.instance,
+        _auth = auth ?? FirebaseAuth.instance,
+        _notlar = db == null && auth == null
+            ? NotServisi.instance
+            : NotServisi(db: db, auth: auth);
 
-  final _db   = FirebaseFirestore.instance;
-  final _auth = FirebaseAuth.instance;
+  static NoteRequestService? _tek;
+  static NoteRequestService get instance => _tek ??= NoteRequestService();
 
-  String? get _uid => _auth.currentUser?.uid;
+  /// Testler sahte veriyle çalışan servisi verir; `null` eskisine döner.
+  @visibleForTesting
+  static set testServisi(NoteRequestService? servis) => _tek = servis;
 
-  List<String> _searchKeys(String dersAdi) {
-    final kelimeler = dersAdi.toLowerCase().trim().split(RegExp(r'\s+'));
-    final keys = <String>{};
-    for (final kelime in kelimeler) {
-      for (int i = 1; i <= kelime.length; i++) {
-        keys.add(kelime.substring(0, i));
-      }
-    }
-    return keys.toList();
+  /// Aynı anda bekleyebilecek istek sayısı (liste tek kişiyle dolmasın).
+  static const enFazlaBekleyen = 10;
+
+  final FirebaseFirestore _db;
+  final FirebaseAuth _auth;
+  final NotServisi _notlar;
+
+  String? get uid => _auth.currentUser?.uid;
+  FirebaseFirestore get db => _db;
+
+  CollectionReference<Map<String, dynamic>> get _istekler =>
+      _db.collection('noteRequests');
+
+  Stream<List<NoteRequest>> _dinle(Query<Map<String, dynamic>> q) =>
+      q.snapshots().map((s) => s.docs.map(NoteRequest.belgeden).toList());
+
+  /// Herkesin istekleri, en yeniden eskiye.
+  Stream<List<NoteRequest>> istekler({
+    required bool karsilanan,
+    int sinir = 60,
+  }) =>
+      _dinle(
+        _istekler
+            .where('durum',
+                isEqualTo: karsilanan
+                    ? NoteRequest.karsilandi
+                    : NoteRequest.bekliyor)
+            .orderBy('timestamp', descending: true)
+            .limit(sinir),
+      );
+
+  /// Kendi isteklerim (bekleyen ve karşılanan).
+  Stream<List<NoteRequest>> isteklerim({int sinir = 60}) {
+    final u = uid;
+    if (u == null) return Stream.value(const []);
+    return _dinle(_benimkiler(u).limit(sinir));
   }
 
-  // ── TALEP OLUŞTUR ──────────────────────────────────────────────────────────
+  Query<Map<String, dynamic>> _benimkiler(String u) => _istekler
+      .where('userId', isEqualTo: u)
+      .orderBy('timestamp', descending: true);
 
-  Future<String> talepOlustur(Map<String, dynamic> form) async {
-    final uid = _uid;
-    if (uid == null) throw Exception('Giriş yapmalısınız.');
-
-    final userDoc = await _db.collection('users').doc(uid).get();
-    final userData = userDoc.data() ?? {};
-    final userAd =
-        '${userData['ad'] ?? ''} ${userData['soyad'] ?? ''}'.trim().isEmpty
-            ? 'Kullanıcı'
-            : '${userData['ad'] ?? ''} ${userData['soyad'] ?? ''}'.trim();
-    final userPhotoUrl = ProfilFotografi.belgeden(userData) ?? '';
-
-    final talepId = const Uuid().v4();
-    final dersAdi = form['dersAdi'] as String? ?? '';
-    final veri = {
-      ...form,
-      'userId': uid,
-      'userAd': userAd,
-      'userPhotoUrl': userPhotoUrl,
-      'durum': 'bekliyor',
-      'searchKeys': _searchKeys(dersAdi),
-      'timestamp': FieldValue.serverTimestamp(),
-    };
-    await _db.collection('noteRequests').doc(talepId).set(veri);
-    return talepId;
-  }
-
-  // ── TALEPLER STREAM (feed) ─────────────────────────────────────────────────
-
-  Stream<List<NoteRequest>> talepleriDinle({String? durumFiltre}) {
-    Query<Map<String, dynamic>> q = _db
-        .collection('noteRequests')
-        .orderBy('timestamp', descending: true)
-        .limit(100);
-    if (durumFiltre != null) {
-      q = q.where('durum', isEqualTo: durumFiltre);
-    }
-    return q.snapshots().map((s) =>
-        s.docs.map((d) => NoteRequest.fromMap(d.data(), d.id)).toList());
-  }
-
-  // ── KULLANICININ KENDİ TALEPLERİ ──────────────────────────────────────────
-
-  Stream<List<NoteRequest>> benimTaleplerim() {
-    final uid = _uid;
-    if (uid == null) return const Stream.empty();
-    return _db
-        .collection('noteRequests')
-        .where('userId', isEqualTo: uid)
-        .orderBy('timestamp', descending: true)
-        .snapshots()
-        .map((s) =>
-            s.docs.map((d) => NoteRequest.fromMap(d.data(), d.id)).toList());
-  }
-
-  // ── ARAMA (searchKeys array-contains) ─────────────────────────────────────
-
-  Stream<List<NoteRequest>> dersAdiAra(String kelime) {
-    final q = kelime.toLowerCase().trim();
-    if (q.isEmpty) return talepleriDinle();
-    return _db
-        .collection('noteRequests')
-        .where('searchKeys', arrayContains: q)
-        .orderBy('timestamp', descending: true)
-        .limit(80)
-        .snapshots()
-        .map((s) =>
-            s.docs.map((d) => NoteRequest.fromMap(d.data(), d.id)).toList());
-  }
-
-  // ── TALEBI SİL ────────────────────────────────────────────────────────────
-
-  Future<void> talepSil(String talepId) =>
-      _db.collection('noteRequests').doc(talepId).delete();
-
-  // ── TALEBİ KARŞILA ────────────────────────────────────────────────────────
-
-  /// Talep sahibine "talebin karşılandı" bildirimini sunucu gönderir
-  /// (functions/index.js → notTalebiBildirimi).
-  Future<void> talepKarsilandi({
-    required String talepId,
-    required String noteId,
-    required String karsilayanUserId,
+  Future<IstekSonucu> istekAc({
+    required String ders,
+    required String bolum,
+    String donem = '',
+    String sinavTipi = 'Genel',
+    String aciklama = '',
   }) async {
-    // 1. Not bilgilerini al
-    final noteDoc = await _db.collection('notes').doc(noteId).get();
-    final noteData = noteDoc.data() ?? {};
-    final paylasimTuru = noteData['paylasimTuru'] as String? ?? 'bagis';
-    final baslik = noteData['baslik'] as String? ?? '';
-    final fiyat = (noteData['fiyat'] as num?)?.toDouble();
+    final u = uid;
+    if (u == null) {
+      throw FirebaseException(plugin: 'notlar', code: 'unauthenticated');
+    }
+    final dersAdi = Turkce.sadelestir(ders);
 
-    // 2. Talebi karşılandı olarak işaretle
-    await _db.collection('noteRequests').doc(talepId).update({
-      'durum': 'karsilandi',
-      'karsilayanNoteId': noteId,
-      'karsilayanUserId': karsilayanUserId,
-      'karsilanmaTarihi': FieldValue.serverTimestamp(),
-      'karsilayanPaylasimTuru': paylasimTuru,
-      'karsilayanBaslik': baslik,
-      if (fiyat != null) 'karsilayanFiyat': fiyat,
-      'sunucuBildirimi': true,
+    final bekleyen = (await _benimkiler(u).limit(40).get())
+        .docs
+        .map(NoteRequest.belgeden)
+        .where((i) => !i.isKarsilandi)
+        .toList();
+    if (bekleyen.any((i) => i.ayniIstek(dersAdi, sinavTipi))) {
+      return IstekSonucu.zatenVar;
+    }
+    if (bekleyen.length >= enFazlaBekleyen) return IstekSonucu.sinirDoldu;
+
+    final ben = await _notlar.profilim();
+    final ulasti = await DostcaHata.yaz(_istekler.doc().set({
+      'userId': u,
+      'userAd': ben.ad.isEmpty ? 'Kampüs öğrencisi' : ben.ad,
+      'userPhotoUrl': ben.foto,
+      'dersAdi': dersAdi,
+      'bolum': Turkce.sadelestir(bolum),
+      'fakulte': '',
+      'donem': donem,
+      'sinavTipi': sinavTipi,
+      'aciklama': aciklama.trim(),
+      'durum': NoteRequest.bekliyor,
+      'searchKeys': NoteRequest.aramaOnEkleri(dersAdi),
+      'timestamp': FieldValue.serverTimestamp(),
+    }));
+    await _notlar.bolumuHatirla(bolum);
+    return ulasti ? IstekSonucu.acildi : IstekSonucu.sirada;
+  }
+
+  /// Sunucuya ulaştıysa true, bağlantı yokken sıraya alındıysa false.
+  Future<bool> sil(String istekId) =>
+      DostcaHata.yaz(_istekler.doc(istekId).delete());
+
+  /// İsteği paylaşılan notla karşılar; isteyene bildirimi sunucu gönderir
+  /// (functions/index.js → notTalebiBildirimi).
+  ///
+  /// Not yüklenirken istek silinmiş ya da başkası karşılamış olabilir. Öyleyse
+  /// üstüne yazılmaz: isteyen kişi ilk gelen notu görmeye devam eder.
+  Future<KarsilamaSonucu> karsila({
+    required String istekId,
+    required String notId,
+    required String baslik,
+    required String paylasimTuru,
+    double? fiyat,
+  }) {
+    final u = uid;
+    if (u == null) {
+      throw FirebaseException(plugin: 'notlar', code: 'unauthenticated');
+    }
+    final ref = _istekler.doc(istekId);
+    return _db.runTransaction((t) async {
+      final b = await t.get(ref);
+      if (!b.exists) return KarsilamaSonucu.istekSilinmis;
+      if (NoteRequest.belgeden(b).isKarsilandi) {
+        return KarsilamaSonucu.baskasiKarsiladi;
+      }
+      t.update(ref, {
+        'durum': NoteRequest.karsilandi,
+        'karsilayanNoteId': notId,
+        'karsilayanUserId': u,
+        'karsilanmaTarihi': FieldValue.serverTimestamp(),
+        'karsilayanPaylasimTuru': paylasimTuru,
+        'karsilayanBaslik': baslik,
+        'karsilayanFiyat': ?fiyat,
+        'sunucuBildirimi': true,
+      });
+      return KarsilamaSonucu.tamam;
     });
   }
 }
-

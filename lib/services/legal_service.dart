@@ -1,3 +1,4 @@
+import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,9 +11,20 @@ const kAydinlatmaMetniUrl =
 /// Aydınlatma Metni'ni uygulama içi tarayıcıda açar.
 Future<void> openAydinlatmaMetni() async {
   final uri = Uri.parse(kAydinlatmaMetniUrl);
-  if (!await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) {
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  for (final mod in const [
+    LaunchMode.inAppBrowserView,
+    LaunchMode.externalApplication,
+  ]) {
+    try {
+      if (await launchUrl(uri, mode: mod)) return;
+    } catch (e) {
+      debugPrint('Aydınlatma Metni açılamadı ($mod): $e');
+    }
   }
+  KampusToast.uyari(
+    'Sayfa açılamadı',
+    mesaj: 'İnternetini kontrol edip yeniden dener misin?',
+  );
 }
 
 /// Kişiselleştirilmiş reklam için KVKK açık rızasını yönetir.
@@ -53,9 +65,11 @@ class AdConsentService {
     await showConsentDialog(context);
   }
 
-  /// Rıza penceresini gösterir. Pencere seçim yapılmadan kapatılırsa
-  /// rıza verilmemiş sayılır.
+  /// Rıza penceresini gösterir. İlk soruda pencere seçim yapılmadan
+  /// kapatılırsa rıza verilmemiş sayılır; menüden açılıp seçim yapılmadan
+  /// kapatılırsa önceki tercih aynen kalır.
   Future<void> showConsentDialog(BuildContext context) async {
+    final onceki = _consent;
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -75,6 +89,15 @@ class AdConsentService {
                 'Tercihinizi dilediğiniz zaman menüdeki "Reklam Tercihleri" '
                 'bölümünden değiştirebilirsiniz.',
               ),
+              if (onceki != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  onceki
+                      ? 'Şu anki tercihiniz: izin verdiniz.'
+                      : 'Şu anki tercihiniz: izin vermediniz.',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ],
               const SizedBox(height: 12),
               GestureDetector(
                 onTap: openAydinlatmaMetni,
@@ -102,6 +125,15 @@ class AdConsentService {
         ],
       ),
     );
+    if (result == null && onceki != null) return;
     await setConsent(result == true);
+    if (onceki != null && result != onceki) {
+      KampusToast.basari(
+        'Tercihin kaydedildi',
+        mesaj: result == true
+            ? 'İlgi alanlarına göre reklam görebilirsin.'
+            : 'Artık yalnızca genel reklamlar görürsün.',
+      );
+    }
   }
 }

@@ -260,6 +260,15 @@ void main() {
       KodServisi.cevir('failed-precondition', {'neden': 'hesapYok'}).tur,
       KodHatasiTuru.hesapYok,
     );
+    // Süre dolması sunucunun notuyla, bağlantı zaman aşımı notsuz gelir.
+    expect(
+      KodServisi.cevir('deadline-exceeded', {'neden': 'sure'}).tur,
+      KodHatasiTuru.sureDoldu,
+    );
+    expect(
+      KodServisi.cevir('deadline-exceeded', null).tur,
+      KodHatasiTuru.ulasilamiyor,
+    );
     // Başka bir ön koşul hatası eski yönteme düşürür.
     expect(
       KodServisi.cevir('failed-precondition', null).tur,

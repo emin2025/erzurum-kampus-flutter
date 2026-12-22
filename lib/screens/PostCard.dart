@@ -2,44 +2,41 @@
 import 'dart:async';
 
 import 'package:erzurum_kampus/core/ilan_metinleri.dart';
+import 'package:erzurum_kampus/core/yonetici.dart';
+import 'package:erzurum_kampus/core/zaman.dart';
 import 'package:erzurum_kampus/screens/ChatScreen.dart';
-import 'package:erzurum_kampus/screens/FullscreenVideoScreen.dart';
 import 'package:erzurum_kampus/screens/ImageDetailScreen.dart';
 import 'package:erzurum_kampus/screens/ImageSlider.dart';
+import 'package:erzurum_kampus/screens/MapViewScreen.dart';
 import 'package:erzurum_kampus/screens/OfferBottomSheet.dart';
 import 'package:erzurum_kampus/screens/Post.dart';
 import 'package:erzurum_kampus/screens/PostCacheService.dart';
+import 'package:erzurum_kampus/screens/PostDetailScreenState.dart';
 import 'package:erzurum_kampus/screens/PostOptionsBottomSheet.dart';
 import 'package:erzurum_kampus/screens/ProfileScreen.dart';
 import 'package:erzurum_kampus/screens/VideoPagerState.dart';
 import 'package:erzurum_kampus/screens/VideoPlayerManager.dart';
+import 'package:erzurum_kampus/services/favori_servisi.dart';
 import 'package:erzurum_kampus/services/ilan_olaylari.dart';
+import 'package:erzurum_kampus/services/kullanici_olaylari.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
 import 'package:erzurum_kampus/widgets/ilan_durum_akisi.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
+import 'package:erzurum_kampus/widgets/kisi_avatari.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:erzurum_kampus/screens/MapViewScreen.dart';
+import 'package:flutter/services.dart';
 
-const _kAdminUid = 'N5TiYfraLRZLTY7hrNUgHKT7t7O2';
-
-/// Java'daki PostAdapter.onBindViewHolder() + PostHolder'ın tam Flutter karşılığı.
+/// Akıştaki ilan kartı.
 ///
-/// Her kart kendi lifecycle'ını yönetir (StatefulWidget):
-///  - Favori durumu + animasyon      (Java: btnFavorite, animateIconChange)
-///  - Profil fotoğrafı cache         (Java: yukleProfilFoto)
-///  - Kullanıcı adı cache            (Java: yukleKullaniciAdi)
-///  - Video var mı? cache            (Java: video_varmi_cached)
-///  - Video aç/kapat toggle          (Java: videolariGor onClick)
-///  - "Devamını Gör" expand/collapse (Java: txtDevaminiGor onClick)
-///  - Teklif Ver bottom sheet        (Java: recyclerVievTeklifVer onClick)
-///  - 3-nokta menü                   (Java: btnUcnokta onClick)
-///  - Profil, chat, resim navigasyon (Java: startActivity)
+/// Fotoğraf/video, fiyat, açıklama ve tek dokunuşluk aksiyon (teklif ver,
+/// istiyorum, bu eşya benim). Fiyata, açıklamaya ya da alttaki satıra dokununca
+/// ilanın ayrıntı sayfası açılır.
 class PostCard extends StatefulWidget {
   const PostCard({
     super.key,
     required this.post,
-    required this.currentUserId, required Null Function() onTap, required Null Function() onMessage, required Null Function() onBookmark,
+    required this.currentUserId,
   });
 
   final Post post;
@@ -58,6 +55,7 @@ class _PostCardState extends State<PostCard>
   bool _isExpanded = false;
   bool _showingVideo = false;
   bool _isLoadingVideo = false;
+  int _acilacakVideo = 0;
   bool _hasVideo = false;
   String? _profileImageUrl;
   String _username = '';
@@ -68,10 +66,18 @@ class _PostCardState extends State<PostCard>
   late final AnimationController _favAnimCtrl;
   late final Animation<double> _favScaleAnim;
 
-  final GlobalKey<VideoPagerState> _videoPagerKey = GlobalKey();
+  /// Her açılışta yenilenir: kapanırken solan oynatıcı ile yeni açılan aynı
+  /// anahtarı paylaşmasın.
+  GlobalKey<VideoPagerState> _videoPagerKey = GlobalKey();
 
   /// Durum değişince (Satıldı ⇄ yeniden yayında) kart her ekranda güncellensin.
   StreamSubscription<IlanOlayi>? _olayAboneligi;
+
+  /// İlan sahibi adını ya da fotoğrafını değiştirince kart da yenilensin.
+  StreamSubscription<String>? _kisiAboneligi;
+
+  /// Kalp başka bir ekranda (detay, profil) değişince burada da değişsin.
+  StreamSubscription<FavoriOlayi>? _favoriAboneligi;
 
   Post get _post => widget.post;
   String? get _uid => widget.currentUserId;
@@ -103,18 +109,41 @@ class _PostCardState extends State<PostCard>
     _loadUsername();
     _checkVideoAvailability();
     _olayAboneligi = IlanOlaylari.akis.listen(_ilanOlayi);
+    _kisiAboneligi = KullaniciOlaylari.akis.listen((uid) {
+      if (!mounted || uid != _post.userId) return;
+      _loadProfileImage();
+      _loadUsername();
+    });
+    _favoriAboneligi = FavoriServisi.akis.listen((olay) {
+      if (!mounted || olay.postId != _post.documentId) return;
+      setState(() => _isFavorite = olay.favori);
+    });
+  }
+
+  @override
+  void didUpdateWidget(PostCard eski) {
+    super.didUpdateWidget(eski);
+    if (eski.currentUserId != widget.currentUserId) _loadFavoriteStatus();
+    if (identical(eski.post, widget.post)) return;
+    // İlan düzenlendi: medyası değişmiş olabilir.
+    if (_showingVideo && !listEquals(_post.videolar, _videoUrls)) {
+      _videoyuKapat();
+    }
+    _checkVideoAvailability();
   }
 
   void _ilanOlayi(IlanOlayi olay) {
     if (!mounted || olay.postId != _post.documentId) return;
-    if (olay case IlanDegisti(:final durum?) when durum != _post.durum) {
-      setState(() => _post.durum = durum);
-    }
+    // Aynı ilan nesnesini akış ve detay da kullanır; durumu onlar değiştirmiş
+    // olsa bile kart yeniden çizilmeli.
+    if (olay case IlanDegisti(:final durum?)) setState(() => _post.durum = durum);
   }
 
   @override
   void dispose() {
     _olayAboneligi?.cancel();
+    _kisiAboneligi?.cancel();
+    _favoriAboneligi?.cancel();
     _favAnimCtrl.dispose();
     if (_showingVideo && _post.documentId != null) {
       VideoPlayerManager.instance.clearActive(_post.documentId!);
@@ -128,8 +157,8 @@ class _PostCardState extends State<PostCard>
 
   Future<void> _loadFavoriteStatus() async {
     if (_uid == null || _post.documentId == null) return;
-    final v = await _cache.isFavori(
-      currentUserId: _uid!,
+    final v = await FavoriServisi.durum(
+      uid: _uid!,
       postId: _post.documentId!,
     );
     if (mounted) setState(() => _isFavorite = v);
@@ -166,56 +195,61 @@ class _PostCardState extends State<PostCard>
   //  FAVORİ TOGGLE
   // ══════════════════════════════════════════════════════════════════════════
 
-  Future<void> _toggleFavorite() async {
+  void _toggleFavorite() {
     if (_uid == null) { _guestUyari(); return; }
-    if (_post.documentId == null) return;
-    _favAnimCtrl.forward(from: 0);
-    try {
-      final yeni = await _cache.toggleFavori(
-        currentUserId: _uid!,
-        postId: _post.documentId!,
-      );
-      if (mounted) {
-        setState(() => _isFavorite = yeni);
-        if (yeni) {
-          KampusToast.basari('Favorilere eklendi');
-        } else {
-          KampusToast.bilgi('Favorilerden kaldırıldı', ikon: Icons.heart_broken_rounded);
-        }
-      }
-    } catch (_) {
-      if (mounted) {
-        KampusToast.hata('İşlem tamamlanamadı', mesaj: 'Bağlantını kontrol edip tekrar dener misin?');
-      }
-    }
+    HapticFeedback.lightImpact();
+    if (!MediaQuery.disableAnimationsOf(context)) _favAnimCtrl.forward(from: 0);
+    unawaited(FavoriServisi.degistir(
+      uid: _uid!,
+      postId: _post.documentId ?? '',
+      favori: !_isFavorite,
+    ));
   }
 
   // ══════════════════════════════════════════════════════════════════════════
   //  VİDEO TOGGLE
   // ══════════════════════════════════════════════════════════════════════════
 
+  void _videoyuKapat() {
+    if (_post.documentId != null) {
+      VideoPlayerManager.instance.clearActive(_post.documentId!);
+    }
+    if (mounted) setState(() => _showingVideo = false);
+  }
+
   Future<void> _toggleVideo() async {
     if (_showingVideo) {
-      if (_post.documentId != null) {
-        VideoPlayerManager.instance.clearActive(_post.documentId!);
-      }
-      if (mounted) setState(() => _showingVideo = false);
+      _videoyuKapat();
       return;
     }
-    setState(() => _isLoadingVideo = true);
-    final urls = await _cache.getVideoUrls(_post.documentId ?? '');
-    if (!mounted) return;
+    await _videoyuAc(0);
+  }
+
+  Future<void> _videoyuAc(int sira) async {
+    if (_isLoadingVideo) return;
+    // İlan belgesi zaten elde; yalnızca adresi kartta olmayan eski ilanlarda
+    // belge yeniden okunur.
+    var urls = _post.videolar ?? const <String>[];
     if (urls.isEmpty) {
+      setState(() => _isLoadingVideo = true);
+      urls = await _cache.getVideoUrls(_post.documentId ?? '');
+      if (!mounted) return;
       setState(() => _isLoadingVideo = false);
-      KampusToast.bilgi('Bu ilanda video yok', mesaj: 'İlan sahibi yalnızca fotoğraf eklemiş.');
+    }
+    if (urls.isEmpty) {
+      KampusToast.bilgi('Video şu an açılamıyor',
+          mesaj: 'Bağlantını kontrol edip tekrar dener misin?',
+          ikon: Icons.videocam_off_outlined);
       return;
     }
     setState(() {
+      _videoPagerKey = GlobalKey();
       _videoUrls = urls;
-      _isLoadingVideo = false;
+      _acilacakVideo = sira;
       _showingVideo = true;
     });
     if (_post.documentId != null) {
+      // Aynı anda tek ilanın videosu açık kalır.
       VideoPlayerManager.instance.setActive(
         postId: _post.documentId!,
         pauseCallback: () {
@@ -251,11 +285,11 @@ class _PostCardState extends State<PostCard>
 
   void _goProfile() {
     if (_uid == null) { _guestUyari(); return; }
-    Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(
-      userId: _post.userId ?? '',
-      nereden: 'postProfili',
-      kategori: _post.kategori,
-    )));
+    final sahip = _post.userId;
+    if (sahip == null || sahip.isEmpty) return;
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => ProfileScreen(userId: sahip),
+    ));
   }
 
   void _openMaps(Post post) {
@@ -272,18 +306,21 @@ class _PostCardState extends State<PostCard>
 
   void _goImageDetail(int index) {
     if (_post.gosterilecekResimler?.isEmpty ?? true) return;
-    Navigator.push(context, MaterialPageRoute(builder: (_) => ImageDetailScreen(
+    ImageDetailScreen.ac(
+      context,
       imageUrls: _post.gosterilecekResimler!,
       onizlemeUrls: _post.kartResimleri,
       initialIndex: index,
-    )));
+    );
   }
 
-  void _goFullscreenVideo(String url, Duration pos) {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => FullscreenVideoScreen(
-      videoUrl: url,
-      playbackPosition: pos,
-    )));
+  /// İlanın bütün bilgileri: ayrıntılar, etiketler, konum, benzer işlemler.
+  void _detayaGit() {
+    final id = _post.documentId;
+    if (id == null || id.isEmpty) return;
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => PostDetailScreen(post: _post, currentUserId: _uid),
+    ));
   }
 
   void _openOffer() {
@@ -292,7 +329,6 @@ class _PostCardState extends State<PostCard>
     OfferBottomSheet.show(
       context: context,
       fiyatStr: _post.fiyat,
-      kategori: _post.kategori ?? '',
       onOfferSelected: (msg) => _goChat(teklifMesaj: msg),
     );
   }
@@ -377,24 +413,24 @@ class _PostCardState extends State<PostCard>
     );
   }
 
-  // ── Header ───────────────────────────────────────────────────────────────
+  // ── Üst satır: kim, ne zaman ─────────────────────────────────────────────
   Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
       child: Row(
         children: [
           Expanded(
             child: GestureDetector(
               onTap: _goProfile,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
                 decoration: BoxDecoration(
                   color: context.kcSurf2,
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Row(
                   children: [
-                    _PostProfileAvatar(imageUrl: _profileImageUrl),
+                    KisiAvatari(url: _profileImageUrl, ad: _username, boyut: 42),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
@@ -415,7 +451,7 @@ class _PostCardState extends State<PostCard>
                                   ),
                                 ),
                               ),
-                              if (_post.userId == _kAdminUid)
+                              if (Yonetici.mi(_post.userId))
                                 const Padding(
                                   padding: EdgeInsets.only(left: 4),
                                   child: Icon(Icons.verified_rounded,
@@ -423,24 +459,22 @@ class _PostCardState extends State<PostCard>
                                 ),
                             ],
                           ),
+                          const SizedBox(height: 2),
                           Row(
                             children: [
-                              Container(
-                                width: 6, height: 6,
-                                margin: const EdgeInsets.only(right: 4),
-                                decoration: const BoxDecoration(
-                                  color: AppColors.success,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
+                              Icon(Icons.schedule_rounded,
+                                  size: 12, color: context.kcMuted),
+                              const SizedBox(width: 4),
                               Expanded(
                                 child: Text(
-                                  _post.tarihStr ?? '',
+                                  _post.timestamp != null
+                                      ? Zaman.once(_post.timestamp)
+                                      : (_post.tarihStr ?? 'az önce'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: AppColors.textMuted,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: context.kcMuted,
                                   ),
                                 ),
                               ),
@@ -450,41 +484,27 @@ class _PostCardState extends State<PostCard>
                       ),
                     ),
                     if (!_isOwn)
-                      GestureDetector(
-                        onTap: () => _goChat(),
-                        child: Container(
-                          width: 36, height: 36,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF15C0A4),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.chat_rounded,
-                            color: Colors.white,
-                            size: 18,
-                          ),
-                        ),
+                      _YuvarlakDugme(
+                        ikon: Icons.chat_rounded,
+                        ipucu: 'Mesaj gönder',
+                        zemin: const Color(0xFF15C0A4),
+                        renk: Colors.white,
+                        ikonBoyutu: 18,
+                        onTap: _goChat,
                       ),
                   ],
                 ),
               ),
             ),
           ),
-          const SizedBox(width: 8),
-          GestureDetector(
+          const SizedBox(width: 4),
+          _YuvarlakDugme(
+            ikon: Icons.more_vert_rounded,
+            ipucu: 'Seçenekler',
+            zemin: context.kcSurf2,
+            renk: context.kcSub,
+            ikonBoyutu: 20,
             onTap: _openOptions,
-            child: Container(
-              width: 36, height: 36,
-              decoration: BoxDecoration(
-                color: context.kcSurf2,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.more_vert_rounded,
-                size: 20,
-                color: context.kcSub,
-              ),
-            ),
           ),
         ],
       ),
@@ -494,142 +514,113 @@ class _PostCardState extends State<PostCard>
   // ── Medya Alanı ──────────────────────────────────────────────────────────
   Widget _buildMediaSection() {
     final tamamlandi = _post.tamamlandi;
-    final medya = AnimatedSwitcher(
-          duration: const Duration(milliseconds: 300),
+    final videoKapaklari = _post.videoResim ?? const <String>[];
+    return LayoutBuilder(
+      builder: (context, sinir) {
+        // Telefonda kareye yakın; geniş ekranda (tablet) fotoğraf çok
+        // kırpılmasın diye biraz daha yüksek.
+        final yukseklik = (sinir.maxWidth * 0.93).clamp(280.0, 520.0);
+        final medya = AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
           child: _showingVideo
               ? VideoPager(
                   key: _videoPagerKey,
                   videoUrls: _videoUrls,
-                  onFullscreen: _goFullscreenVideo,
-                  onClose: () => setState(() => _showingVideo = false),
+                  kapakUrls: videoKapaklari,
+                  baslangic: _acilacakVideo,
+                  height: yukseklik,
                 )
               : ImageSlider(
                   key: ValueKey(_post.documentId ?? ''),
                   // Akışta hafif sürümler (~60 KB); asılları 1–10 MB.
-                  imageUrls: _post.kartResimleri,
-                  yedekUrls: _post.gosterilecekResimler ?? const [],
-                  videoResimUrls: _post.videoResim ?? [],
-                  height: 360,
+                  imageUrls: _post.sadeceVideo ? const [] : _post.kartResimleri,
+                  yedekUrls: _post.sadeceVideo
+                      ? const []
+                      : (_post.gosterilecekResimler ?? const []),
+                  videoResimUrls: videoKapaklari,
+                  height: yukseklik,
                   onImageTap: _goImageDetail,
-                  onVideoThumbnailTap: _toggleVideo,
+                  onVideoThumbnailTap: _videoyuAc,
                 ),
         );
-    return Stack(
-      children: [
-        // Tamamlanan ilanın fotoğrafı hafifçe solar: tek bakışta "artık yok".
-        if (tamamlandi && !_showingVideo)
-          ColorFiltered(colorFilter: ilanTamamlandiFiltresi, child: medya)
-        else
-          medya,
-        if (tamamlandi)
-          Positioned(
-            top: 12,
-            left: 12,
-            child: IlanTamamlandiRozeti(
-              etiket: IlanMetinleri.tamamlandiEtiketi(
-                  _post.paylasimTuru, _post.kayipTuru),
-            ),
-          ),
-        if (_showVideoBtn)
-          Positioned(
-            bottom: 10,
-            left: 10,
-            child: GestureDetector(
-              onTap: _isLoadingVideo ? null : _toggleVideo,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_isLoadingVideo)
-                      const SizedBox(
-                        width: 12, height: 12,
-                        child: CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2,
-                        ),
-                      )
-                    else
-                      Icon(
-                        _showingVideo
-                            ? Icons.image_outlined
-                            : Icons.play_circle_outline_rounded,
-                        color: Colors.white,
-                        size: 14,
-                      ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _isLoadingVideo
-                          ? 'Yükleniyor...'
-                          : _showingVideo
-                              ? 'Fotoğrafları Gör'
-                              : '▶ Video',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
+        return Stack(
+          children: [
+            // Tamamlanan ilanın fotoğrafı hafifçe solar: tek bakışta "artık yok".
+            if (tamamlandi && !_showingVideo)
+              ColorFiltered(colorFilter: ilanTamamlandiFiltresi, child: medya)
+            else
+              medya,
+            if (tamamlandi && !_showingVideo)
+              Positioned(
+                top: 12,
+                left: 12,
+                child: IlanTamamlandiRozeti(
+                  etiket: IlanMetinleri.tamamlandiEtiketi(
+                      _post.paylasimTuru, _post.kayipTuru),
                 ),
               ),
-            ),
-          ),
-      ],
+            // Fotoğraflarda sol altta "Videoyu İzle"; video açıkken oynatıcının
+            // kontrolleriyle çakışmasın diye sol üstte "Fotoğraflar".
+            if (_showVideoBtn && !(_showingVideo && _post.sadeceVideo))
+              Positioned(
+                left: 8,
+                top: _showingVideo ? 8 : null,
+                bottom: _showingVideo ? null : 8,
+                child: _VideoDugmesi(
+                  videoAcik: _showingVideo,
+                  yukleniyor: _isLoadingVideo,
+                  onTap: _toggleVideo,
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
   // ── Favori Satırı ────────────────────────────────────────────────────────
   Widget _buildFavoriteRow() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-      child: Row(
-        children: [
-          GestureDetector(
+      padding: const EdgeInsets.only(left: 4, right: 12),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Semantics(
+          button: true,
+          toggled: _isFavorite,
+          label: _isFavorite ? 'Favorilerden kaldır' : 'Favorilere ekle',
+          excludeSemantics: true,
+          child: InkWell(
             onTap: _toggleFavorite,
-            child: Row(
-              children: [
-                ScaleTransition(
-                  scale: _favScaleAnim,
-                  child: Icon(
-                    _isFavorite
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                    color: _isFavorite ? AppColors.error : AppColors.textMuted,
-                    size: 22,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ScaleTransition(
+                    scale: _favScaleAnim,
+                    child: Icon(
+                      _isFavorite
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      color: _isFavorite ? AppColors.error : context.kcMuted,
+                      size: 22,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  _isFavorite ? 'Favorilere Eklendi' : 'Favorilere Ekle',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: _isFavorite ? AppColors.error : AppColors.textSecondary,
+                  const SizedBox(width: 6),
+                  Text(
+                    _isFavorite ? 'Favorilerinde' : 'Favorilere Ekle',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: _isFavorite ? context.kcHata : context.kcSub,
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const Spacer(),
-          if (_showingVideo)
-            GestureDetector(
-              onTap: () {
-                if (_videoUrls.isNotEmpty) {
-                  _goFullscreenVideo(_videoUrls[0], Duration.zero);
-                }
-              },
-              child: const Icon(
-                Icons.fullscreen_rounded,
-                size: 26,
-                color: AppColors.textSecondary,
+                ],
               ),
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -686,186 +677,359 @@ class _PostCardState extends State<PostCard>
     );
   }
 
+  /// "Elektronik · Telefon · İyi durumda"
+  String get _ozet => [
+        _post.kategori,
+        _post.altKategori,
+        if (!_post.isKayipEsya) _post.esyaDurumu,
+      ]
+          .nonNulls
+          .where((p) => p != 'Diğer' && p != 'Belirtilmedi')
+          .join(' · ');
+
   // ── İçerik ───────────────────────────────────────────────────────────────
   Widget _buildContentSection() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Fiyat / durum + tek dokunuşluk aksiyon (kendi ilanında aksiyon yok)
           Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Expanded(child: _buildFiyatVeyaDurum()),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _detayaGit,
+                  child: _buildFiyatVeyaDurum(),
+                ),
+              ),
               if (_aksiyon case final aksiyon?) ...[
                 const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: aksiyon.onTap,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16, vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1976D2),
-                      borderRadius: BorderRadius.circular(10),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x301976D2),
-                          blurRadius: 8,
-                          offset: Offset(0, 3),
-                        ),
-                      ],
-                    ),
-                    child: Text(
-                      aksiyon.etiket,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                ),
+                _AksiyonDugmesi(etiket: aksiyon.etiket, onTap: aksiyon.onTap),
               ],
             ],
           ),
           const SizedBox(height: 8),
-          // Açıklama — gerçek satır sayısına göre aç/kapat
-          LayoutBuilder(
-            builder: (ctx, constraints) {
-              final span = TextSpan(children: [
-                if (_userFirstName.isNotEmpty)
-                  TextSpan(
-                    text: '$_userFirstName ',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: context.kcText,
-                    ),
-                  ),
-                TextSpan(
-                  text: _post.aciklama ?? '',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: context.kcSub,
-                    height: 1.4,
-                  ),
-                ),
-              ]);
-
-              final tp = TextPainter(
-                text: span,
-                maxLines: 3,
-                textDirection: TextDirection.ltr,
-              )..layout(maxWidth: constraints.maxWidth);
-
-              final needsExpand = tp.didExceedMaxLines;
-
-              return GestureDetector(
-                onTap: needsExpand
-                    ? () => setState(() => _isExpanded = !_isExpanded)
-                    : null,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    RichText(
-                      maxLines: _isExpanded ? null : 3,
-                      overflow: (needsExpand && !_isExpanded)
-                          ? TextOverflow.ellipsis
-                          : TextOverflow.visible,
-                      text: span,
-                    ),
-                    if (needsExpand)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          _isExpanded
-                              ? 'Devamını Gizle...'
-                              : 'Devamını Gör...',
-                          style: const TextStyle(
-                            color: Color(0xFF1976D2),
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
-          // Konum
-          if (_post.konum != null && _post.konum!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
+          _buildAciklama(),
+          _buildKonum(),
+          // Ayrıntı sayfasının kapısı: kategori, durum ve "Detaylar"
+          InkWell(
+            onTap: _detayaGit,
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
               child: Row(
                 children: [
-                  Icon(
-                    Icons.location_on_outlined,
-                    size: 14,
-                    color: context.kcMuted,
-                  ),
-                  const SizedBox(width: 4),
                   Expanded(
                     child: Text(
-                      _post.konum!,
+                      _ozet,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: context.kcMuted,
-                      ),
+                      style: TextStyle(fontSize: 12.5, color: context.kcSub),
                     ),
                   ),
-                  if (_post.konumLat != null && _post.konumLng != null) ...[
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: () => _openMaps(_post),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: _post.isKayipEsya
-                              ? const Color(0xFFFFF7ED)
-                              : const Color(0xFFEEF2FF),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: _post.isKayipEsya
-                                ? const Color(0xFFFDE68A)
-                                : const Color(0xFFC7D2FE),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.map_rounded,
-                              size: 11,
-                              color: _post.isKayipEsya
-                                  ? const Color(0xFFD97706)
-                                  : const Color(0xFF4F46E5),
-                            ),
-                            const SizedBox(width: 3),
-                            Text(
-                              'Haritada Gör',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: _post.isKayipEsya
-                                    ? const Color(0xFFD97706)
-                                    : const Color(0xFF4F46E5),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Detaylar',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: context.kcVurgu,
                     ),
-                  ],
+                  ),
+                  Icon(Icons.chevron_right_rounded, size: 18, color: context.kcVurgu),
                 ],
               ),
             ),
+          ),
         ],
+      ),
+    );
+  }
+
+  /// Açıklama: üç satırdan uzunsa "Devamını Gör" ile açılır; metnin kendisine
+  /// dokununca ilanın ayrıntıları gelir.
+  Widget _buildAciklama() {
+    final aciklama = _post.aciklama ?? '';
+    if (aciklama.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (ctx, sinir) {
+        final metin = TextSpan(children: [
+          if (_userFirstName.isNotEmpty)
+            TextSpan(
+              text: '$_userFirstName ',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: context.kcText,
+                height: 1.4,
+              ),
+            ),
+          TextSpan(
+            text: aciklama,
+            style: TextStyle(fontSize: 14, color: context.kcSub, height: 1.4),
+          ),
+        ]);
+
+        final olcum = TextPainter(
+          text: metin,
+          maxLines: 3,
+          textDirection: TextDirection.ltr,
+          textScaler: MediaQuery.textScalerOf(ctx),
+        )..layout(maxWidth: sinir.maxWidth);
+        final uzun = olcum.didExceedMaxLines;
+        olcum.dispose();
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            GestureDetector(
+              onTap: _detayaGit,
+              child: Text.rich(
+                metin,
+                maxLines: _isExpanded ? null : 3,
+                overflow: _isExpanded ? TextOverflow.visible : TextOverflow.ellipsis,
+              ),
+            ),
+            if (uzun)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _isExpanded = !_isExpanded),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6, bottom: 6, right: 24),
+                  child: Text(
+                    _isExpanded ? 'Daha az göster' : 'Devamını gör',
+                    style: TextStyle(
+                      color: context.kcVurgu,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildKonum() {
+    final konum = _post.konum;
+    if (konum == null || konum.isEmpty) return const SizedBox.shrink();
+    final harita = _post.konumLat != null && _post.konumLng != null;
+    final (Color renk, Color zemin) = _post.isKayipEsya
+        ? (
+            context.isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
+            AppColors.warning.withValues(alpha: context.isDark ? 0.16 : 0.12),
+          )
+        : (context.kcVurgu, context.kcVurguZemin);
+    return Padding(
+      padding: EdgeInsets.only(top: harita ? 2 : 8),
+      child: Row(
+        children: [
+          Icon(Icons.location_on_outlined, size: 15, color: context.kcSub),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              konum,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: context.kcSub),
+            ),
+          ),
+          if (harita)
+            // Dokunma alanı görünen düğmeden geniş.
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _openMaps(_post),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 0, 8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: zemin,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.map_rounded, size: 13, color: renk),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Haritada Gör',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: renk,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Küçük parçalar ───────────────────────────────────────────────────────────
+
+/// 36 px görünen, 44 px dokunulan yuvarlak düğme.
+class _YuvarlakDugme extends StatelessWidget {
+  const _YuvarlakDugme({
+    required this.ikon,
+    required this.ipucu,
+    required this.zemin,
+    required this.renk,
+    required this.ikonBoyutu,
+    required this.onTap,
+  });
+
+  final IconData ikon;
+  final String ipucu;
+  final Color zemin;
+  final Color renk;
+  final double ikonBoyutu;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: ipucu,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox.square(
+          dimension: 44,
+          child: Center(
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(color: zemin, shape: BoxShape.circle),
+              child: Icon(ikon, color: renk, size: ikonBoyutu),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VideoDugmesi extends StatelessWidget {
+  const _VideoDugmesi({
+    required this.videoAcik,
+    required this.yukleniyor,
+    required this.onTap,
+  });
+
+  final bool videoAcik;
+  final bool yukleniyor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: yukleniyor ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xA6000000),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (yukleniyor)
+                  const SizedBox.square(
+                    dimension: 14,
+                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                  )
+                else
+                  Icon(
+                    videoAcik ? Icons.photo_library_outlined : Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: 17,
+                  ),
+                const SizedBox(width: 6),
+                Text(
+                  videoAcik ? 'Fotoğraflar' : 'Videoyu İzle',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AksiyonDugmesi extends StatefulWidget {
+  const _AksiyonDugmesi({required this.etiket, required this.onTap});
+  final String etiket;
+  final VoidCallback onTap;
+
+  @override
+  State<_AksiyonDugmesi> createState() => _AksiyonDugmesiState();
+}
+
+class _AksiyonDugmesiState extends State<_AksiyonDugmesi> {
+  bool _basili = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _basili = true),
+        onTapUp: (_) => setState(() => _basili = false),
+        onTapCancel: () => setState(() => _basili = false),
+        onTap: widget.onTap,
+        child: AnimatedScale(
+          scale: _basili ? 0.97 : 1,
+          duration: const Duration(milliseconds: 100),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 40),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: const Color(0xFF4F46E5),
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: context.isDark
+                  ? null
+                  : const [
+                      BoxShadow(
+                        color: Color(0x334F46E5),
+                        blurRadius: 10,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+            ),
+            child: Text(
+              widget.etiket,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -910,43 +1074,6 @@ class _DurumRozeti extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-// ── Profil Avatarı ────────────────────────────────────────────────────────────
-class _PostProfileAvatar extends StatelessWidget {
-  const _PostProfileAvatar({this.imageUrl});
-  final String? imageUrl;
-
-  @override
-  Widget build(BuildContext context) {
-    if (imageUrl != null && imageUrl!.startsWith('http')) {
-      return CachedNetworkImage(
-        imageUrl      : imageUrl!,
-        memCacheWidth : 84,
-        memCacheHeight: 84,
-        imageBuilder  : (context, imageProvider) => CircleAvatar(
-          radius          : 21,
-          backgroundImage : imageProvider,
-          backgroundColor : AppColors.accentSoft,
-        ),
-        placeholder: (context, url) => const CircleAvatar(
-          radius         : 21,
-          backgroundColor: AppColors.accentSoft,
-          child          : CircularProgressIndicator(strokeWidth: 2),
-        ),
-        errorWidget: (context, url, error) => const CircleAvatar(
-          radius         : 21,
-          backgroundColor: AppColors.accentSoft,
-          child          : Icon(Icons.person_rounded, size: 22, color: AppColors.accent),
-        ),
-      );
-    }
-    return const CircleAvatar(
-      radius: 21,
-      backgroundColor: AppColors.accentSoft,
-      child: Icon(Icons.person_rounded, size: 22, color: AppColors.accent),
     );
   }
 }

@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:erzurum_kampus/core/ilan_metinleri.dart';
 import 'package:erzurum_kampus/services/ilan_durum_service.dart';
 import 'package:erzurum_kampus/widgets/kampus_bildirim.dart';
+import 'package:erzurum_kampus/widgets/kampus_onay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -19,11 +21,15 @@ abstract final class IlanDurumAkisi {
     VoidCallback? onaylandi,
   }) async {
     final etiket = IlanMetinleri.tamamlandiEtiketi(paylasimTuru, kayipTuru);
-    final onay = await showDialog<bool>(
-      context: context,
-      builder: (_) => _TamamlaOnayi(etiket: etiket),
+    final onay = await kampusOnay(
+      context,
+      baslik: '"$etiket" olarak işaretlensin mi?',
+      mesaj: 'İlan akıştan kalkar; profilinde "$etiket" rozetiyle görünmeye '
+          'devam eder. İstediğin zaman yeniden yayına alabilirsin.',
+      onay: 'Evet, İşaretle',
+      ikon: Icons.check_circle_rounded,
     );
-    if (onay != true) return false;
+    if (!onay) return false;
     onaylandi?.call();
 
     try {
@@ -71,15 +77,10 @@ abstract final class IlanDurumAkisi {
     }
   }
 
-  static String _dostca(Object e) => switch (e) {
-        TimeoutException() || FirebaseException(code: 'unavailable') =>
-          'İnternet bağlantını kontrol edip tekrar dener misin?',
-        FirebaseException(code: 'not-found') =>
-          'İlan bulunamadı; silinmiş olabilir.',
-        FirebaseException(code: 'permission-denied' || 'unauthenticated') =>
-          'Bu işlem için yetkin görünmüyor. Çıkış yapıp tekrar giriş yapmayı dener misin?',
-        _ => 'Birazdan tekrar dener misin?',
-      };
+  static String _dostca(Object e) =>
+      e is FirebaseException && e.code == 'not-found'
+          ? 'İlan bulunamadı; silinmiş olabilir.'
+          : DostcaHata.metin(e);
 }
 
 /// Tamamlanan ilanın fotoğrafını hafifçe soldurur (doygunluk %35).
@@ -137,96 +138,6 @@ class IlanTamamlandiRozeti extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// Seçenekler menüsündeki onay pencereleriyle aynı görünüm.
-class _TamamlaOnayi extends StatelessWidget {
-  const _TamamlaOnayi({required this.etiket});
-
-  final String etiket;
-
-  static const _yesil = Color(0xFF047857);
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 60,
-              height: 60,
-              decoration: const BoxDecoration(
-                color: Color(0xFFECFDF5),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.check_circle_rounded, color: _yesil, size: 30),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              '"$etiket" olarak işaretlensin mi?',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF1E1B4B),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'İlan akıştan kalkar; profilinde "$etiket" rozetiyle görünmeye '
-              'devam eder. İstediğin zaman yeniden yayına alabilirsin.',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 13,
-                color: Color(0xFF64748B),
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                      side: const BorderSide(color: Color(0xFFE2E8F0)),
-                    ),
-                    child: const Text('Vazgeç',
-                        style: TextStyle(
-                            color: Color(0xFF64748B), fontWeight: FontWeight.w700)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                      backgroundColor: _yesil,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                    ),
-                    child: const Text('Evet, İşaretle',
-                        style: TextStyle(fontWeight: FontWeight.w800)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }

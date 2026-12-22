@@ -1,0 +1,109 @@
+/* Erzurum Kampüs web sayfalarının ortak görünümü. */
+:root {
+  --zemin: #f6f7fb;
+  --kart: #ffffff;
+  --yazi: #171a2b;
+  --ikincil: #5b6178;
+  --kenar: rgb(23 26 43 / 0.09);
+  --vurgu: #4f46e5;
+  --vurgu-koyu: #4338ca;
+  --cizgi-odak: #4f46e5;
+  --golge: 0 1px 2px rgb(23 26 43 / 0.04), 0 16px 40px rgb(23 26 43 / 0.08);
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --zemin: #0f1220;
+    --kart: #1a1e30;
+    --yazi: #f2f4fb;
+    --ikincil: #a5acc4;
+    --kenar: rgb(255 255 255 / 0.1);
+    --cizgi-odak: #a5b4fc;
+    --golge: none;
+  }
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: var(--zemin);
+  color: var(--yazi);
+  font: 400 16px/1.55 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.kart {
+  width: 100%;
+  max-width: 400px;
+  padding: 36px 24px 28px;
+  text-align: center;
+  background: var(--kart);
+  border: 1px solid var(--kenar);
+  border-radius: 24px;
+  box-shadow: var(--golge);
+}
+
+.ikon {
+  display: block;
+  width: 76px;
+  height: 76px;
+  margin: 0 auto 20px;
+  border-radius: 19px;
+}
+
+h1 {
+  font-size: 23px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+.aciklama {
+  margin-top: 10px;
+  color: var(--ikincil);
+  font-size: 15px;
+  text-wrap: pretty;
+}
+
+.dugmeler { display: grid; gap: 10px; margin-top: 26px; }
+
+.dugme {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  padding: 12px 18px;
+  border: 1px solid var(--kenar);
+  border-radius: 15px;
+  color: var(--yazi);
+  font-size: 15.5px;
+  font-weight: 600;
+  text-decoration: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+              transform 100ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+.dugme:hover { background: var(--zemin); }
+.dugme:active { transform: scale(0.98); }
+.dugme:focus-visible { outline: 2px solid var(--cizgi-odak); outline-offset: 3px; }
+
+.dugme.ana { background: var(--vurgu); border-color: transparent; color: #fff; }
+.dugme.ana:hover { background: var(--vurgu-koyu); }
+
+.dipnot { margin-top: 20px; font-size: 13px; color: var(--ikincil); }
+.dipnot a { color: inherit; }
+
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition-duration: 0.01ms !important; }
+}

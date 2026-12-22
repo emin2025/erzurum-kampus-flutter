@@ -9,6 +9,8 @@
 //  3. İlan fotoğrafları: akış kartı için hafif sürümler (kucuk_resim.js).
 //  4. E-posta doğrulama kodları: kayıt doğrulaması ve şifre yenileme
 //     (dogrulama_kodu.js). Kod e-postası erzurumkampus@gmail.com'dan gider.
+//  5. İletişim gizliliği: eski sürümle açılan hesabın e-posta ve telefonu
+//     herkese açık profil belgesinden ayrılır (iletisim.js).
 //
 //  Yayınlamak:  firebase deploy --only functions:bildirimler
 //  Kayıtlar:    firebase functions:log
@@ -35,6 +37,7 @@ import {
 import { gonder } from './onesignal.js';
 import { kucukPlani, kucukUret, ayniHarita } from './kucuk_resim.js';
 import * as kodlar from './dogrulama_kodu.js';
+import { tasinacaklar } from './iletisim.js';
 
 initializeApp();
 const db = getFirestore();
@@ -73,6 +76,27 @@ async function farkliysaGuncelle(ref, mevcut, yeni) {
 async function say(sorgu) {
   return (await sorgu.count().get()).data().count;
 }
+
+// ── Yeni hesap: e-posta ve telefon herkese açık belgede kalmasın ─────────────
+// Yeni sürüm bunları oraya hiç yazmaz; bu, güncellenmemiş uygulamadan açılan
+// hesaplar içindir. Hesap başına bir kez çalışır.
+export const iletisimiAyir = onDocumentCreated(
+  { document: 'users/{uid}' },
+  async (olay) => {
+    const tasinacak = tasinacaklar(olay.data?.data());
+    if (!tasinacak) return;
+    const ref = olay.data.ref;
+    const toplu = db.batch();
+    toplu.set(ref.collection('ozel').doc('iletisim'), tasinacak.ozel, { merge: true });
+    toplu.update(ref, Object.fromEntries(
+      tasinacak.silinecek.map((alan) => [alan, FieldValue.delete()])));
+    try {
+      await toplu.commit();
+    } catch (e) {
+      if (e.code !== 5) throw e; // hesap bu arada silindi: ikisi de yazılmaz
+    }
+  },
+);
 
 // ── Yeni sohbet mesajı (kayıp eşya kartı dahil) ──────────────────────────────
 export const sohbetMesajiBildirimi = onDocumentCreated(
@@ -408,7 +432,7 @@ export const dogrulamaKoduGonder = onCall(
     const { amac, eposta, ref } = kodIstegi(istek.data);
     const simdi = Date.now();
 
-    const ipRef = db.doc(`kodIstekleri/${kodlar.ipAnahtari(istek.rawRequest?.ip)}`);
+    const ipRef = db.doc(`kodIstekleri/${kodlar.ipAnahtari(kodlar.istemciIp(istek.rawRequest))}`);
     const ipTamam = await db.runTransaction(async (tx) => {
       const r = kodlar.ipIzni((await tx.get(ipRef)).data(), simdi);
       if (r.izin) tx.set(ipRef, { anlar: r.anlar });
@@ -489,7 +513,7 @@ async function koduDegerlendir(ref, { kod, amac, sifreAdimi = false }) {
 
 function kodHatasi(durum) {
   switch (durum) {
-    case 'sure': return new HttpsError('deadline-exceeded', 'Kodun süresi doldu.');
+    case 'sure': return new HttpsError('deadline-exceeded', 'Kodun süresi doldu.', { neden: 'sure' });
     case 'kilit': return new HttpsError('resource-exhausted', 'Çok fazla yanlış deneme.');
     default: return new HttpsError('not-found', 'Bekleyen kod yok.');
   }

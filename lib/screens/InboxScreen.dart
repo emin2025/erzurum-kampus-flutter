@@ -1,373 +1,422 @@
+import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import '../services/profil_fotografi.dart';
-import 'package:intl/intl.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-import 'ChatScreen.dart';
-import '../core/dostca_hata.dart';
-import '../core/turkce.dart';
 import '../core/yonetici.dart';
-import '../services/sohbet_temizleyici.dart';
+import '../core/zaman.dart';
+import '../services/kullanici_olaylari.dart';
+import '../services/sohbet_kisileri.dart';
+import '../services/sohbet_taslaklari.dart';
 import '../theme/app_colors.dart';
-import '../widgets/kampus_bildirim.dart';
+import '../widgets/durum_gorunumleri.dart';
+import '../widgets/kisi_avatari.dart';
+import 'ChatScreen.dart';
+import 'ProfileScreen.dart';
+import 'sohbet/sohbet_renkleri.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Mesajlarım — sohbet listesi
+//
+//  users/{ben}/inbox/{karşı taraf}, en yeni konuşma üstte. Önce son sohbetler
+//  dinlenir, aşağı indikçe pencere büyür.
+// ─────────────────────────────────────────────────────────────────────────────
 
 class InboxScreen extends StatefulWidget {
-  const InboxScreen({super.key});
+  const InboxScreen({super.key, this.db, this.benimUid});
+
+  /// Yalnızca testlerde verilir.
+  @visibleForTesting
+  final FirebaseFirestore? db;
+  @visibleForTesting
+  final String? benimUid;
 
   @override
   State<InboxScreen> createState() => _InboxScreenState();
 }
 
 class _InboxScreenState extends State<InboxScreen> {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  late final String _currentUserId;
+  static const _sayfa = 30;
+
+  late final FirebaseFirestore _db = widget.db ?? FirebaseFirestore.instance;
+  late final String _benim =
+      widget.benimUid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+
+  final _kaydirma = ScrollController();
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _abonelik;
+
+  List<_Satir>? _satirlar;
+  Object? _hata;
+  bool _onbellekten = true;
+  int _sinir = _sayfa;
+
+  /// Silinmesi süren sohbetler: listeden hemen kalkar. O kişiden yeni mesaj
+  /// gelirse (zamanı daha yeni) yeniden görünür.
+  final Map<String, int> _silinenler = {};
 
   @override
   void initState() {
     super.initState();
-    _currentUserId = _auth.currentUser?.uid ?? '';
+    _kaydirma.addListener(_kaydirildi);
+    _dinle();
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (_currentUserId.isEmpty) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Mesajlarım')),
-        body: const Center(child: Text("Lütfen giriş yapın.")),
+  void dispose() {
+    _abonelik?.cancel();
+    _kaydirma.dispose();
+    super.dispose();
+  }
+
+  void _dinle() {
+    if (_benim.isEmpty) return;
+    _abonelik?.cancel();
+    _abonelik = _db
+        .collection('users')
+        .doc(_benim)
+        .collection('inbox')
+        .orderBy('timestamp', descending: true)
+        .limit(_sinir)
+        .snapshots(includeMetadataChanges: true)
+        .listen(
+          (s) {
+            if (!mounted) return;
+            setState(() {
+              _hata = null;
+              _onbellekten = s.metadata.isFromCache;
+              _satirlar = [for (final d in s.docs) ?_Satir.belgeden(d, _benim)];
+            });
+          },
+          onError: (Object e) {
+            debugPrint('Mesaj listesi okunamadı: $e');
+            if (mounted) setState(() => _hata = e);
+          },
+        );
+  }
+
+  void _tekrar() {
+    setState(() {
+      _hata = null;
+      _satirlar = null;
+    });
+    _dinle();
+  }
+
+  void _kaydirildi() {
+    if (_kaydirma.position.extentAfter > 400) return;
+    // Pencere doluysa devamı olabilir.
+    if ((_satirlar?.length ?? 0) < _sinir) return;
+    _sinir += _sayfa;
+    _dinle();
+  }
+
+  void _ac(_Satir s) => Navigator.push(
+    context,
+    MaterialPageRoute<void>(builder: (_) => ChatScreen(hedefUserId: s.kisi)),
+  );
+
+  Future<void> _secenekler(_Satir s) async {
+    unawaited(HapticFeedback.mediumImpact());
+    final kisi = SohbetKisileri.hazir(s.kisi);
+    final secim = await showModalBottomSheet<_Islem>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      useSafeArea: true,
+      builder: (_) => _SatirSecenekleri(
+        ad: kisi?.ad ?? 'Kullanıcı',
+        profilVar: !(kisi?.silinmis ?? false),
+      ),
+    );
+    if (!mounted) return;
+    switch (secim) {
+      case _Islem.profil:
+        unawaited(
+          Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => ProfileScreen(userId: s.kisi),
+            ),
+          ),
+        );
+      case _Islem.sil:
+        if (!await sohbetSilmeOnayi(context, kisi?.ad ?? '') || !mounted) {
+          return;
+        }
+        setState(() => _silinenler[s.kisi] = s.zaman);
+        SohbetTaslaklari.koy(s.kisi, '');
+        final silindi = await sohbetiSil(benim: _benim, diger: s.kisi, db: _db);
+        if (!silindi && mounted) setState(() => _silinenler.remove(s.kisi));
+      case null:
+        break;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: context.kcSurf,
+    appBar: AppBar(
+      title: const Text(
+        'Mesajlarım',
+        style: TextStyle(fontWeight: FontWeight.w800),
+      ),
+      centerTitle: true,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      backgroundColor: context.kcSurf,
+      leading: IconButton(
+        tooltip: 'Geri',
+        icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+        onPressed: () => Navigator.maybePop(context),
+      ),
+    ),
+    body: _govde(),
+  );
+
+  Widget _govde() {
+    if (_benim.isEmpty) {
+      return const KampusDurum(
+        ikon: Icons.lock_outline_rounded,
+        baslik: 'Önce giriş yapman gerekiyor',
+        mesaj: 'Mesajlarını görmek için hesabına giriş yap.',
       );
     }
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Mesajlarım', style: TextStyle(fontWeight: FontWeight.bold)),
-        centerTitle: true,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded),
-          onPressed: () => Navigator.pop(context),
+    final hepsi = _satirlar;
+    if (_hata != null && (hepsi == null || hepsi.isEmpty)) {
+      return KampusDurum.hata(
+        hata: _hata,
+        baslik: 'Mesajların yüklenemedi',
+        tekrar: _tekrar,
+      );
+    }
+    if (hepsi == null) {
+      return const IskeletListesi(
+        satir: SatirIskeleti(avatar: 54),
+        adet: 9,
+        dolgu: EdgeInsets.symmetric(vertical: 6),
+      );
+    }
+    final satirlar = [
+      for (final s in hepsi)
+        if (s.zaman > (_silinenler[s.kisi] ?? -1)) s,
+    ];
+    if (satirlar.isEmpty) {
+      return _onbellekten
+          ? KampusDurum.hata(
+              hata: TimeoutException('Mesaj listesi'),
+              tekrar: _tekrar,
+            )
+          : KampusDurum(
+              ikon: Icons.forum_rounded,
+              baslik: 'Henüz mesajın yok',
+              mesaj:
+                  'Beğendiğin bir ilanın sahibine yaz; konuşmaların burada '
+                  'toplanır.',
+              aksiyonEtiketi: 'İlanlara Dön',
+              aksiyon: () => Navigator.maybePop(context),
+            );
+    }
+    return ListenableBuilder(
+      listenable: SohbetTaslaklari.degisim,
+      builder: (context, _) => ListView.builder(
+        controller: _kaydirma,
+        padding: EdgeInsets.only(
+          top: 6,
+          bottom: 12 + MediaQuery.paddingOf(context).bottom,
         ),
-      ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: _db
-            .collection('users')
-            .doc(_currentUserId)
-            .collection('inbox')
-            .orderBy('timestamp', descending: true)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: KampusIpucu(
-                  ton   : KampusTon.hata,
-                  ikon  : Icons.cloud_off_rounded,
-                  baslik: 'Mesajların yüklenemedi',
-                  mesaj : DostcaHata.metin(snapshot.error!),
-                ),
-              ),
-            );
-          }
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator(color: AppColors.accent));
-          }
-
-          final docs = snapshot.data?.docs ?? [];
-
-          if (docs.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.mail_outline_rounded, size: 80, color: context.kcMuted),
-                  const SizedBox(height: 16),
-                  Text("Henüz hiç mesajın yok.",
-                      style: TextStyle(color: context.kcSub, fontSize: 16)),
-                ],
-              ),
-            );
-          }
-
-          return ListView.separated(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            itemCount: docs.length,
-            separatorBuilder: (ctx, _) => Divider(height: 1, indent: 80, color: ctx.kcBord),
-            itemBuilder: (context, index) {
-              final data = docs[index].data() as Map<String, dynamic>;
-              // Anahtar şart: sıralama değişince (yeni mesaj gelen sohbet öne
-              // çıkınca) satırlar başka kişinin adını göstermesin.
-              return _InboxTile(
-                key: ValueKey(docs[index].id),
-                data: data,
-                currentUserId: _currentUserId,
-                onDeleteChat: (targetId) => _clearChatHistory(targetId),
-              );
-            },
+        itemCount: satirlar.length,
+        itemBuilder: (_, i) {
+          final s = satirlar[i];
+          // Anahtar şart: sıralama değişince (yeni mesaj gelen sohbet öne
+          // çıkınca) satırlar başka kişinin adını göstermesin.
+          return _SohbetSatiri(
+            key: ValueKey(s.kisi),
+            satir: s,
+            taslak: SohbetTaslaklari.al(s.kisi),
+            db: _db,
+            onTap: () => _ac(s),
+            onLongPress: () => _secenekler(s),
           );
         },
       ),
     );
   }
-
-  // ── Sohbeti temizle (yalnızca benim için) ──────────────────────────────────
-  Future<void> _clearChatHistory(String otherUserId) async {
-    try {
-      final cevrimici = await SohbetTemizleyici.temizle(
-          benim: _currentUserId, diger: otherUserId, db: _db);
-      KampusToast.basari(
-        'Sohbet temizlendi',
-        mesaj: cevrimici
-            ? 'Mesajlar yalnızca senin için silindi.'
-            : 'Bağlantı gelince tamamlanacak.',
-        ikon: Icons.cleaning_services_rounded,
-      );
-    } catch (e) {
-      debugPrint('Sohbet temizlenemedi: $e');
-      KampusToast.hata('Sohbet temizlenemedi', mesaj: DostcaHata.metin(e));
-    }
-  }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-//  Her Bir Sohbet Satırı (Tile)
-// ══════════════════════════════════════════════════════════════════════════════
-class _InboxTile extends StatefulWidget {
-  final Map<String, dynamic> data;
-  final String currentUserId;
-  final Function(String) onDeleteChat;
-
-  const _InboxTile({
-    super.key,
-    required this.data,
-    required this.currentUserId,
-    required this.onDeleteChat,
+/// Listedeki bir konuşma.
+@immutable
+class _Satir {
+  const _Satir({
+    required this.kisi,
+    required this.ozet,
+    required this.zaman,
+    required this.okundu,
+    required this.benden,
   });
 
-  @override
-  State<_InboxTile> createState() => _InboxTileState();
+  static _Satir? belgeden(
+    DocumentSnapshot<Map<String, dynamic>> belge,
+    String benim,
+  ) {
+    final veri = belge.data();
+    final kisi = veri?['otherUserId'];
+    if (veri == null || kisi is! String || kisi.isEmpty) return null;
+    final zaman = switch (veri['timestamp']) {
+      final num n => n.toInt(),
+      final Timestamp t => t.millisecondsSinceEpoch,
+      _ => 0,
+    };
+    final son = veri['sonGonderen'];
+    return _Satir(
+      kisi: kisi,
+      ozet: (veri['lastMessage'] ?? '').toString().trim(),
+      zaman: zaman,
+      okundu: veri['seen'] != false,
+      // Eski sürümün yazdığı satırda bu bilgi önceki mesajdan kalmış olabilir.
+      benden: son is Map && son['uid'] == benim && son['ts'] == zaman,
+    );
+  }
+
+  final String kisi;
+  final String ozet;
+  final int zaman;
+  final bool okundu;
+  final bool benden;
 }
 
-class _InboxTileState extends State<_InboxTile> {
-  /// Oturum boyunca kişi bilgisi: listeye her dönüşte "Bilinmeyen Kullanıcı"
-  /// yanıp sönmesin, her satır için tekrar tekrar okuma yapılmasın.
-  static final Map<String, _Kisi> _onbellek = {};
-  static const _tazelikSuresi = Duration(minutes: 10);
+class _SohbetSatiri extends StatefulWidget {
+  const _SohbetSatiri({
+    super.key,
+    required this.satir,
+    required this.taslak,
+    required this.db,
+    required this.onTap,
+    required this.onLongPress,
+  });
 
-  _Kisi? _kisi;
+  final _Satir satir;
+  final String? taslak;
+  final FirebaseFirestore db;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
 
-  String get _name => _kisi?.ad ?? 'Kullanıcı';
-  String? get _profileUrl => _kisi?.foto;
+  @override
+  State<_SohbetSatiri> createState() => _SohbetSatiriState();
+}
+
+class _SohbetSatiriState extends State<_SohbetSatiri> {
+  KisiBilgisi? _kisi;
+  StreamSubscription<String>? _degisim;
 
   @override
   void initState() {
     super.initState();
-    final otherId = widget.data['otherUserId'] as String?;
-    _kisi = otherId == null ? null : _onbellek[otherId];
-    _loadOtherUserInfo();
+    _kisi = SohbetKisileri.hazir(widget.satir.kisi);
+    if (_kisi == null) unawaited(_getir());
+    _degisim = KullaniciOlaylari.akis.listen((uid) {
+      if (uid == widget.satir.kisi) unawaited(_getir());
+    });
   }
 
-  static String? _dolu(Object? v) =>
-      v is String && v.trim().isNotEmpty ? v.trim() : null;
-
-  Future<void> _loadOtherUserInfo() async {
-    final otherId = widget.data['otherUserId'] as String?;
-    if (otherId == null) return;
-    final eski = _onbellek[otherId];
-    if (eski != null && DateTime.now().difference(eski.zaman) < _tazelikSuresi) {
-      return;
-    }
-
-    try {
-      final doc = await FirebaseFirestore.instance.collection('users').doc(otherId).get();
-      if (!doc.exists) {
-        // Sunucu da "yok" diyorsa hesap kapatılmıştır.
-        if (!doc.metadata.isFromCache) {
-          _guncelle(otherId, _Kisi.silinmis());
-        }
-        return;
-      }
-      final d   = doc.data() ?? const <String, dynamic>{};
-      final ham = '${_dolu(d['ad']) ?? ''} ${_dolu(d['soyad']) ?? ''}'.trim();
-      final ad  = Turkce.isimFormatla(ham.isNotEmpty ? ham : (_dolu(d['tamAd']) ?? ''));
-      var foto  = ProfilFotografi.belgeden(d) ?? eski?.foto;
-      _guncelle(otherId, _Kisi(ad.isNotEmpty ? ad : 'Kullanıcı', foto));
-
-      // Fotoğraf adresi belgeye yazılmamış eski hesaplar: tek seferlik arama.
-      if (foto == null && !(eski?.depodaArandi ?? false)) {
-        foto = await ProfilFotografi.depodan(otherId); // yoksa varsayılan avatar
-        _guncelle(otherId, _Kisi(_name, foto, depodaArandi: true));
-      }
-    } catch (e) {
-      debugPrint('Sohbet kişisi okunamadı: $e');
-    }
+  @override
+  void didUpdateWidget(_SohbetSatiri eski) {
+    super.didUpdateWidget(eski);
+    // Sohbet ekranı kişinin güncel adını ve fotoğrafını buraya işler.
+    _kisi = SohbetKisileri.hazir(widget.satir.kisi) ?? _kisi;
+    if (_kisi == null) unawaited(_getir());
   }
 
-  void _guncelle(String otherId, _Kisi kisi) {
-    _onbellek[otherId] = kisi;
-    if (mounted) setState(() => _kisi = kisi);
+  @override
+  void dispose() {
+    _degisim?.cancel();
+    super.dispose();
   }
 
-  // Java'daki SimpleDateFormat karşılığı
-  String _formatTime(dynamic ts) {
-    if (ts == null) return "";
-    
-    DateTime dt;
-    if (ts is Timestamp) {
-      dt = ts.toDate();
-    } else if (ts is int) {
-      dt = DateTime.fromMillisecondsSinceEpoch(ts);
-    } else {
-      return "";
-    }
-
-    final now = DateTime.now();
-    if (dt.day == now.day && dt.month == now.month && dt.year == now.year) {
-      return DateFormat('HH:mm').format(dt);
-    }
-    // Dün mü? (Ay ve yıl dönümlerinde de doğru çalışsın diye gün farkıyla.)
-    final gunFarki = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(dt.year, dt.month, dt.day))
-        .inDays;
-    if (gunFarki == 1) return 'Dün';
-    return DateFormat('dd MMM', 'tr_TR').format(dt); // Örn: 12 Nis
+  Future<void> _getir() async {
+    final k = await SohbetKisileri.getir(widget.satir.kisi, db: widget.db);
+    if (!mounted) return;
+    // Okunamadıysa satır boş kalmasın; liste yenilenince yeniden denenir.
+    setState(() => _kisi = k ?? _kisi ?? const KisiBilgisi(ad: 'Kullanıcı'));
+    if (k == null) return;
+    final tam = await SohbetKisileri.fotografiTamamla(widget.satir.kisi, k);
+    if (mounted && tam != _kisi) setState(() => _kisi = tam);
   }
 
   @override
   Widget build(BuildContext context) {
-    final otherId = widget.data['otherUserId'];
-    final lastMsg = widget.data['lastMessage'] ?? "Mesaj yok";
-    final seen = widget.data['seen'] ?? true;
-    final timeStr = _formatTime(widget.data['timestamp']);
-
-    if (otherId == null) return const SizedBox.shrink(); // Çökme Önlemi
-
+    final s = widget.satir;
+    final kisi = _kisi;
+    final yeni = !s.okundu;
     return InkWell(
-      // Tıklayınca Sohbete Git
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (context) => ChatScreen(hedefUserId: otherId)),
-        );
-      },
-      // ── UZUN BASINCA SİLME İŞLEMİ ──
-      onLongPress: () {
-        showDialog(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Sohbeti Temizle'),
-            content: const Text(
-                'Bu kullanıcıyla olan tüm sohbet geçmişini SADECE sizin için silmek istiyor musunuz? Bu işlem geri alınamaz.'),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('İptal', style: TextStyle(color: Colors.grey)),
-              ),
-              ElevatedButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  widget.onDeleteChat(otherId); // Üst widget'a silme emrini gönder
-                },
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                child: const Text('Evet, Temizle', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          ),
-        );
-      },
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         child: Row(
           children: [
-            // Profil Resmi
-            CircleAvatar(
-              radius: 28,
-              backgroundColor:
-                  (_kisi?.silinmis ?? false) ? context.kcSurf2 : AppColors.accentSoft,
-              backgroundImage:
-                  _profileUrl != null ? CachedNetworkImageProvider(_profileUrl!) : null,
-              child: _profileUrl != null
-                  ? null
-                  : (_kisi?.silinmis ?? false)
-                      ? Icon(Icons.person_off_outlined, color: context.kcSub, size: 28)
-                      : const Icon(Icons.person_rounded, color: AppColors.accent, size: 30),
-            ),
-            const SizedBox(width: 16),
-            // Mesaj ve İsim Detayları
+            if (kisi?.silinmis ?? false)
+              CircleAvatar(
+                radius: 27,
+                backgroundColor: context.kcAlan,
+                child: Icon(
+                  Icons.person_off_outlined,
+                  color: context.kcSub,
+                  size: 25,
+                ),
+              )
+            else
+              KisiAvatari(url: kisi?.foto, ad: kisi?.ad, boyut: 54),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                _name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize  : 16,
-                                  color     : context.kcText,
-                                  fontWeight: seen ? FontWeight.w600 : FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                            if (Yonetici.mi(otherId))
-                              const Padding(
-                                padding: EdgeInsets.only(left: 4),
-                                child: Icon(Icons.verified_rounded,
-                                    color: Color(0xFF1D9BF0), size: 16),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        timeStr,
-                        style: TextStyle(
-                          fontSize  : 12,
-                          color     : seen ? context.kcMuted : context.kcText,
-                          fontWeight: seen ? FontWeight.normal : FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          lastMsg,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: seen ? context.kcSub : context.kcText,
-                            fontWeight: seen ? FontWeight.normal : FontWeight.bold,
-                          ),
-                        ),
+                        child: kisi == null
+                            ? const Align(
+                                alignment: Alignment.centerLeft,
+                                child: IskeletNabzi(
+                                  child: IskeletKutu(en: 130, boy: 15),
+                                ),
+                              )
+                            : _ad(kisi, yeni),
                       ),
-                      // Mavi Nokta (Okunmamış Mesaj Belirteci)
-                      if (!seen) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF15C0A4), // Mavi/Yeşil okundu noktası
-                            shape: BoxShape.circle,
+                      const SizedBox(width: 8),
+                      if (s.zaman > 0)
+                        Text(
+                          Zaman.kisa(
+                            DateTime.fromMillisecondsSinceEpoch(s.zaman),
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: yeni ? context.sohbetVurgu : context.kcSub,
+                            fontWeight: yeni
+                                ? FontWeight.w700
+                                : FontWeight.w400,
                           ),
                         ),
-                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(child: _onizleme(s, yeni)),
+                      if (yeni)
+                        Semantics(
+                          label: 'Okunmamış mesaj',
+                          child: Container(
+                            width: 10,
+                            height: 10,
+                            margin: const EdgeInsets.only(left: 10),
+                            decoration: BoxDecoration(
+                              color: context.sohbetVurgu,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ],
@@ -378,24 +427,159 @@ class _InboxTileState extends State<_InboxTile> {
       ),
     );
   }
+
+  Widget _ad(KisiBilgisi kisi, bool yeni) => Row(
+    children: [
+      Flexible(
+        child: Text(
+          kisi.ad,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 16,
+            color: context.kcText,
+            fontWeight: yeni ? FontWeight.w800 : FontWeight.w600,
+          ),
+        ),
+      ),
+      if (Yonetici.mi(widget.satir.kisi))
+        const Padding(
+          padding: EdgeInsets.only(left: 4),
+          child: Icon(
+            Icons.verified_rounded,
+            semanticLabel: 'Resmî hesap',
+            color: Color(0xFF1D9BF0),
+            size: 16,
+          ),
+        ),
+    ],
+  );
+
+  /// Mesajın başındaki işaret (📷, 📢) yerine uygulamanın kendi ikonu.
+  static (IconData?, String) _ayir(String ozet) {
+    if (ozet.startsWith('📷')) {
+      return (Icons.photo_camera_rounded, 'Fotoğraf');
+    }
+    if (ozet.startsWith('📢')) {
+      return (Icons.campaign_rounded, ozet.substring('📢'.length).trim());
+    }
+    return (null, ozet);
+  }
+
+  Widget _onizleme(_Satir s, bool yeni) {
+    final stil = TextStyle(
+      fontSize: 14,
+      height: 1.35,
+      color: yeni ? context.kcText : context.kcSub,
+      fontWeight: yeni ? FontWeight.w600 : FontWeight.w400,
+    );
+    final taslak = widget.taslak;
+    if (taslak != null && !yeni) {
+      return Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+              text: 'Taslak: ',
+              style: TextStyle(
+                color: context.kcHata,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            TextSpan(text: taslak.replaceAll('\n', ' ')),
+          ],
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: stil,
+      );
+    }
+    final (ikon, metin) = _ayir(s.ozet);
+    return Row(
+      children: [
+        if (s.benden) Text('Sen: ', style: stil),
+        if (ikon != null) ...[
+          Icon(ikon, size: 16, color: stil.color),
+          const SizedBox(width: 4),
+        ],
+        Expanded(
+          child: Text(
+            metin.isEmpty ? 'Mesaj yok' : metin.replaceAll('\n', ' '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: stil,
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-/// Sohbet listesinde gösterilen kişi bilgisi.
-class _Kisi {
-  _Kisi(this.ad, this.foto, {this.depodaArandi = false})
-      : silinmis = false,
-        zaman = DateTime.now();
+enum _Islem { profil, sil }
 
-  _Kisi.silinmis()
-      : ad = 'Silinmiş hesap',
-        foto = null,
-        silinmis = true,
-        depodaArandi = true,
-        zaman = DateTime.now();
+class _SatirSecenekleri extends StatelessWidget {
+  const _SatirSecenekleri({required this.ad, required this.profilVar});
 
   final String ad;
-  final String? foto;
-  final bool silinmis;
-  final bool depodaArandi;
-  final DateTime zaman;
+  final bool profilVar;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget satir(IconData ikon, String etiket, _Islem islem, {Color? renk}) {
+      final c = renk ?? context.kcText;
+      return ListTile(
+        onTap: () => Navigator.pop(context, islem),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 22),
+        leading: Icon(ikon, color: c, size: 22),
+        title: Text(
+          etiket,
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c),
+        ),
+      );
+    }
+
+    return SafeArea(
+      child: Container(
+        margin: const EdgeInsets.all(12),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: context.kcSurf,
+          borderRadius: BorderRadius.circular(26),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 8),
+                child: Text(
+                  ad,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: context.kcText,
+                  ),
+                ),
+              ),
+              if (profilVar)
+                satir(
+                  Icons.person_outline_rounded,
+                  'Profili Gör',
+                  _Islem.profil,
+                ),
+              satir(
+                Icons.delete_outline_rounded,
+                'Sohbeti Sil',
+                _Islem.sil,
+                renk: context.kcHata,
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

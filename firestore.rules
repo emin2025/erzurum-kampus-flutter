@@ -65,11 +65,18 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow read: if girisli();
-      allow create: if girisli() && uid == ben();
+      allow create: if girisli() && uid == ben()
+        && !yeni().keys().hasAny(guvenAlanlari());
       allow update: if girisli() && (
             (uid == ben() && dokunmuyor(guvenAlanlari()))
          || yonetici());
       allow delete: if girisli() && (uid == ben() || yonetici());
+
+      // E-posta ve (herkese göstermek istemediği) telefon: yalnızca sahibi.
+      // Yukarıdaki belgeyi giriş yapan herkes okuyabildiği için orada durmaz.
+      match /ozel/{belge} {
+        allow read, write: if girisli() && (uid == ben() || yonetici());
+      }
 
       // Gelen kutusu: sahibi her şeyi yapar. Sohbetteki karşı taraf yalnızca
       // kendi satırını (belge kimliği = kendi uid'i) günceller.
@@ -360,14 +367,6 @@ service cloud.firestore {
         allow create, update: if request.auth != null && request.auth.uid == uid;
         allow read, delete: if yonetici();
       }
-    }
-
-    // ── OneSignal anahtarı (eski sürümler okuyor) ────────────────────────────
-    // Kimse yazamaz. Not: genel kural kaldırıldığı için bu kısıt artık
-    // gerçekten çalışıyor; eskiden giriş yapan herkes üzerine yazabiliyordu.
-    match /onesignal_rest_api_key/{belge=**} {
-      allow read: if true;
-      allow write: if false;
     }
 
     // ── Yönetici her şeyi okuyabilir (şikâyet incelemesi) ────────────────────

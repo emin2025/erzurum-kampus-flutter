@@ -1,579 +1,482 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' as ui;
 
+import 'package:erzurum_kampus/core/dostca_hata.dart';
+import 'package:erzurum_kampus/services/konum_alici.dart';
+import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/harita_parcalari.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  Sabitler
-// ─────────────────────────────────────────────────────────────────────────────
-
-const _kErzurum = LatLng(39.9057, 41.2665);
-const _kNavy    = Color(0xFF1E1B4B);
-const _kSlate   = Color(0xFF64748B);
-
-// ─────────────────────────────────────────────────────────────────────────────
-//  MapPickerScreen — Tam Ekran Harita Seçici
-//  Döndürür: LatLng? (kullanıcı seçtiyse dolu, iptal ettiyse null)
-// ─────────────────────────────────────────────────────────────────────────────
-
+/// Haritadan yer seçtirir. İğne ekranın ortasında sabittir, harita altında
+/// kaydırılır. Seçilirse [LatLng], vazgeçilirse null döner.
 class MapPickerScreen extends StatefulWidget {
-  const MapPickerScreen({super.key, this.initialPosition, this.isKayipEsya = true});
+  const MapPickerScreen({
+    super.key,
+    this.initialPosition,
+    this.isKayipEsya = true,
+  });
 
   final LatLng? initialPosition;
-  final bool    isKayipEsya;
+  final bool isKayipEsya;
 
   @override
   State<MapPickerScreen> createState() => _MapPickerScreenState();
 }
 
 class _MapPickerScreenState extends State<MapPickerScreen> {
+  final _harita = MapController();
+  final _arama = TextEditingController();
+  final _aramaOdagi = FocusNode();
 
-  late final MapController _mapCtrl;
+  /// Haritanın ortası. Yalnızca koordinat yazısı dinler: harita kayarken
+  /// ekranın geri kalanı yeniden çizilmez.
+  late final _merkez = ValueNotifier<LatLng>(
+    widget.initialPosition ?? erzurumMerkez,
+  );
 
-  LatLng _center      = _kErzurum;
-  bool   _gpsLoading  = false;
+  bool _konumAliniyor = false;
+  bool _araniyor = false;
+  int _aramaNo = 0;
+  List<_Yer> _yerler = const [];
 
-  // Arama
-  final _searchCtrl  = TextEditingController();
-  final _searchFocus = FocusNode();
-  List<_Place> _places   = [];
-  bool         _searching = false;
-  Timer?       _debounce;
-
-  List<Color> get _gradient => widget.isKayipEsya
-      ? [const Color(0xFFF59E0B), const Color(0xFFEF4444)]
-      : [const Color(0xFF4F46E5), const Color(0xFF7C3AED)];
-
-  Color get _pinColor => widget.isKayipEsya
-      ? const Color(0xFFF59E0B)
-      : const Color(0xFF6366F1);
-
-  @override
-  void initState() {
-    super.initState();
-    _mapCtrl = MapController();
-    _center  = widget.initialPosition ?? _kErzurum;
-  }
+  /// Arama sonuç vermediğinde listenin yerinde duran açıklama.
+  String? _aramaNotu;
 
   @override
   void dispose() {
-    _mapCtrl.dispose();
-    _searchCtrl.dispose();
-    _searchFocus.dispose();
-    _debounce?.cancel();
+    _harita.dispose();
+    _arama.dispose();
+    _aramaOdagi.dispose();
+    _merkez.dispose();
     super.dispose();
   }
 
-  // ── GPS ────────────────────────────────────────────────────────────────────
-
-  Future<void> _goToGPS() async {
-    setState(() => _gpsLoading = true);
+  Future<void> _konumumaGit() async {
+    if (_konumAliniyor) return;
     HapticFeedback.lightImpact();
+    _aramaOdagi.unfocus();
+    setState(() => _konumAliniyor = true);
+    final yer = await KonumAlici.al();
+    if (!mounted) return;
+    setState(() => _konumAliniyor = false);
+    if (yer != null) _git(yer);
+  }
 
-    var perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) {
-      perm = await Geolocator.requestPermission();
-    }
-    if (perm == LocationPermission.denied ||
-        perm == LocationPermission.deniedForever) {
-      if (mounted) setState(() => _gpsLoading = false);
-      return;
-    }
-
-    try {
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      ).timeout(const Duration(seconds: 12));
-
-      final ll = LatLng(pos.latitude, pos.longitude);
-      _mapCtrl.move(ll, 17);
-      if (mounted) {
-        setState(() { _center = ll; _gpsLoading = false; });
-        HapticFeedback.mediumImpact();
-      }
-    } catch (_) {
-      if (mounted) setState(() => _gpsLoading = false);
-    }
+  void _git(LatLng yer) {
+    _harita.move(yer, 17);
+    HapticFeedback.selectionClick();
   }
 
   // ── Arama ──────────────────────────────────────────────────────────────────
 
-  void _onSearchChanged(String q) {
-    _debounce?.cancel();
-    if (q.trim().isEmpty) { setState(() => _places = []); return; }
-    _debounce = Timer(
-      const Duration(milliseconds: 600),
-      () => _doSearch(q.trim()),
-    );
+  void _aramayiTemizle() {
+    _aramaNo++;
+    setState(() {
+      _araniyor = false;
+      _yerler = const [];
+      _aramaNotu = null;
+    });
   }
 
-  Future<void> _doSearch(String q) async {
-    if (!mounted) return;
-    setState(() => _searching = true);
+  /// Ücretsiz arama servisi yazdıkça sorgulamaya izin vermiyor; bu yüzden
+  /// klavyedeki "ara" tuşuyla bir kez sorulur.
+  Future<void> _ara() async {
+    final metin = _arama.text.trim();
+    if (metin.length < 2) return;
+    final no = ++_aramaNo;
+    setState(() {
+      _araniyor = true;
+      _yerler = const [];
+      _aramaNotu = null;
+    });
+
+    List<_Yer> bulunan = const [];
+    String? not;
     try {
-      final uri = Uri.parse(
-        'https://nominatim.openstreetmap.org/search'
-        '?q=${Uri.encodeComponent("$q Erzurum Türkiye")}'
-        '&format=json&limit=6&accept-language=tr',
-      );
-      final resp = await http.get(uri, headers: {
-        'User-Agent': 'ErzurumKampus/1.0 (emsilider25@gmail.com)',
-      }).timeout(const Duration(seconds: 7));
-
-      if (!mounted) return;
-      if (resp.statusCode == 200) {
-        final raw = jsonDecode(resp.body) as List;
-        setState(() {
-          _places = raw.map((r) {
-            final full = r['display_name'] as String;
-            // Sadece ilk iki parçayı göster
-            final label = full.split(',').take(2).join(',').trim();
-            return _Place(
-              label: label,
-              lat:   double.parse(r['lat'] as String),
-              lng:   double.parse(r['lon'] as String),
-            );
-          }).toList();
-        });
+      final yanit = await http
+          .get(
+            Uri.https('nominatim.openstreetmap.org', '/search', {
+              'q': '$metin, Erzurum',
+              'format': 'json',
+              'limit': '5',
+              'countrycodes': 'tr',
+              'accept-language': 'tr',
+            }),
+            headers: const {'User-Agent': 'com.extrour.erzurumkampus'},
+          )
+          .timeout(const Duration(seconds: 8));
+      if (yanit.statusCode != 200) {
+        throw http.ClientException('Durum ${yanit.statusCode}');
       }
-    } catch (_) {} finally {
-      if (mounted) setState(() => _searching = false);
+      bulunan = _Yer.listeden(jsonDecode(utf8.decode(yanit.bodyBytes)));
+      if (bulunan.isEmpty) {
+        not = '"$metin" bulunamadı. Haritayı kaydırarak da seçebilirsin.';
+      }
+    } catch (e) {
+      debugPrint('Yer aranamadı: $e');
+      not = DostcaHata.baglantiMi(e) || e is http.ClientException
+          ? 'Arama şu an yanıt vermiyor. Haritayı kaydırarak da seçebilirsin.'
+          : DostcaHata.genel;
     }
+    if (!mounted || no != _aramaNo) return;
+    setState(() {
+      _araniyor = false;
+      _yerler = bulunan;
+      _aramaNotu = not;
+    });
   }
 
-  void _selectPlace(_Place p) {
-    final ll = LatLng(p.lat, p.lng);
-    _mapCtrl.move(ll, 17);
-    setState(() { _center = ll; _places = []; _searchCtrl.clear(); });
-    _searchFocus.unfocus();
-    HapticFeedback.selectionClick();
+  void _yeriSec(_Yer yer) {
+    _arama.text = yer.ad;
+    _aramaOdagi.unfocus();
+    _aramayiTemizle();
+    _git(yer.konum);
   }
 
-  // ── Harita pozisyonu ───────────────────────────────────────────────────────
-
-  void _onPositionChanged(MapCamera camera, bool hasGesture) {
-    setState(() => _center = camera.center);
-  }
-
-  // ── Onayla ────────────────────────────────────────────────────────────────
-
-  void _confirm() {
+  void _onayla() {
     HapticFeedback.mediumImpact();
-    Navigator.pop(context, _mapCtrl.camera.center);
+    Navigator.pop(context, _merkez.value);
   }
 
-  // ══════════════════════════════════════════════════════════════════════════
-  //  BUILD
-  // ══════════════════════════════════════════════════════════════════════════
+  // ── Görünüm ────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final bottomPad = MediaQuery.of(context).padding.bottom;
-    final topPad    = MediaQuery.of(context).padding.top;
-
+    final gecis = haritaGecisi(kayipEsya: widget.isKayipEsya);
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark,
+      value: context.isDark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
       child: Scaffold(
-        body: Stack(
+        backgroundColor: context.kcSurf,
+        // Klavye haritayı daraltıp iğneyi oynatmasın.
+        resizeToAvoidBottomInset: false,
+        body: Column(
           children: [
-
-            // ── Harita ─────────────────────────────────────────────────────
-            FlutterMap(
-              mapController: _mapCtrl,
-              options: MapOptions(
-                initialCenter: _center,
-                initialZoom:   14.5,
-                maxZoom:       19,
-                minZoom:       4,
-                onPositionChanged: _onPositionChanged,
-                onTap: (_, __) {
-                  if (_places.isNotEmpty) setState(() => _places = []);
-                  _searchFocus.unfocus();
-                },
-              ),
-              children: [
-                TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.extrour.erzurumkampus',
-                  maxZoom: 19,
-                ),
-              ],
-            ),
-
-            // ── Merkez Pin — kuyruk ucu tam ekran merkezinde = kaydedilen koordinat ──
-            // FractionalTranslation(-0.5 y) → widget'ı kendi yüksekliğinin yarısı
-            // kadar yukarı kaydırır, böylece BOTTOM (kuyruk ucu) = ekran merkezi.
-            IgnorePointer(
-              child: Align(
-                alignment: Alignment.center,
-                child: FractionalTranslation(
-                  translation: const Offset(0, -0.5),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 40, height: 40,
-                        decoration: BoxDecoration(
-                          color: _pinColor,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 2.5),
-                          boxShadow: [
-                            BoxShadow(
-                                color: _pinColor.withValues(alpha: 0.50),
-                                blurRadius: 16,
-                                spreadRadius: 2,
-                                offset: const Offset(0, 2)),
-                          ],
-                        ),
-                        child: const Icon(Icons.location_on_rounded,
-                            color: Colors.white, size: 22),
-                      ),
-                      CustomPaint(
-                        size: const Size(12, 10),
-                        painter: _PinTailPainter(color: _pinColor),
-                      ),
-                    ],
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  FlutterMap(
+                    mapController: _harita,
+                    options: MapOptions(
+                      initialCenter: _merkez.value,
+                      initialZoom: widget.initialPosition == null ? 14 : 17,
+                      minZoom: 5,
+                      maxZoom: 19,
+                      backgroundColor: context.kcAlan,
+                      onPositionChanged: (kamera, _) =>
+                          _merkez.value = kamera.center,
+                      onTap: (_, _) {
+                        _aramaOdagi.unfocus();
+                        if (_yerler.isNotEmpty || _aramaNotu != null) {
+                          _aramayiTemizle();
+                        }
+                      },
+                    ),
+                    children: const [HaritaKatmani()],
                   ),
-                ),
-              ),
-            ),
-
-            // ── Üst bar: geri + arama ─────────────────────────────────────
-            Positioned(
-              top: 0, left: 0, right: 0,
-              child: GestureDetector(
-                onTap: () => _searchFocus.unfocus(),
-                child: Container(
-                  padding: EdgeInsets.fromLTRB(16, topPad + 10, 16, 16),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.white,
-                        Colors.white.withValues(alpha: 0.92),
-                        Colors.white.withValues(alpha: 0),
-                      ],
-                      stops: const [0, 0.7, 1],
+                  // İğnenin ucu haritanın tam ortasında = kaydedilen nokta.
+                  IgnorePointer(
+                    child: Center(
+                      child: FractionalTranslation(
+                        translation: const Offset(0, -0.5),
+                        child: HaritaPini(gecis: gecis),
+                      ),
                     ),
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Geri + arama row
-                      Row(
-                        children: [
-                          GestureDetector(
-                            onTap: () => Navigator.pop(context),
-                            child: Container(
-                              width: 42, height: 42,
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.12),
-                                      blurRadius: 10,
-                                      offset: const Offset(0, 2))
-                                ],
-                              ),
-                              child: const Icon(Icons.arrow_back_ios_new_rounded,
-                                  size: 18, color: _kNavy),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Container(
-                              height: 48,
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(16),
-                                boxShadow: [
-                                  BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.10),
-                                      blurRadius: 14,
-                                      offset: const Offset(0, 3))
-                                ],
-                              ),
-                              child: TextFormField(
-                                controller: _searchCtrl,
-                                focusNode: _searchFocus,
-                                onChanged: _onSearchChanged,
-                                style: const TextStyle(
-                                    fontSize: 14, color: _kNavy),
-                                decoration: InputDecoration(
-                                  hintText: 'Konum ara (ör: ETÜ, Kütüphane)...',
-                                  hintStyle: const TextStyle(
-                                      fontSize: 13,
-                                      color: Color(0xFFCBD5E1)),
-                                  prefixIcon: const Icon(Icons.search_rounded,
-                                      size: 20,
-                                      color: Color(0xFFCBD5E1)),
-                                  suffixIcon: _searching
-                                      ? const Padding(
-                                          padding: EdgeInsets.all(13),
-                                          child: SizedBox(
-                                            width: 18, height: 18,
-                                            child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: Color(0xFF6366F1)),
-                                          ),
-                                        )
-                                      : _searchCtrl.text.isNotEmpty
-                                          ? IconButton(
-                                              icon: const Icon(
-                                                  Icons.close_rounded,
-                                                  size: 16,
-                                                  color: Color(0xFFCBD5E1)),
-                                              onPressed: () {
-                                                _searchCtrl.clear();
-                                                setState(() => _places = []);
-                                              },
-                                            )
-                                          : null,
-                                  border: InputBorder.none,
-                                  contentPadding:
-                                      const EdgeInsets.symmetric(vertical: 14),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      // Arama sonuçları
-                      if (_places.isNotEmpty)
-                        Container(
-                          margin: const EdgeInsets.fromLTRB(52, 6, 0, 0),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(16),
-                            boxShadow: [
-                              BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.10),
-                                  blurRadius: 16,
-                                  offset: const Offset(0, 4))
-                            ],
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(16),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: _places.asMap().entries.map((e) {
-                                final p = e.value;
-                                final isLast = e.key == _places.length - 1;
-                                return GestureDetector(
-                                  onTap: () => _selectPlace(p),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 14, vertical: 12),
-                                    decoration: BoxDecoration(
-                                      border: isLast
-                                          ? null
-                                          : const Border(
-                                              bottom: BorderSide(
-                                                  color: Color(0xFFF1F5F9))),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.place_rounded,
-                                            size: 16,
-                                            color: Color(0xFF6366F1)),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Text(p.label,
-                                              style: const TextStyle(
-                                                  fontSize: 13,
-                                                  color: _kNavy),
-                                              maxLines: 1,
-                                              overflow:
-                                                  TextOverflow.ellipsis),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                          ),
-                        ),
-                    ],
+                  const Positioned(left: 4, bottom: 18, child: HaritaKaynagi()),
+                  Positioned(
+                    right: 16,
+                    bottom: 34,
+                    child: HaritaDugmesi(
+                      ikon: Icons.my_location_rounded,
+                      ipucu: 'Konumuma git',
+                      bekliyor: _konumAliniyor,
+                      vurgulu: true,
+                      onTap: _konumumaGit,
+                    ),
                   ),
-                ),
+                  const _PanelKenari(),
+                  Positioned(top: 0, left: 0, right: 0, child: _ustCubuk()),
+                ],
               ),
             ),
-
-            // ── GPS butonu ─────────────────────────────────────────────────
-            Positioned(
-              right: 16,
-              bottom: bottomPad + 152,
-              child: GestureDetector(
-                onTap: _gpsLoading ? null : _goToGPS,
-                child: Container(
-                  width: 50, height: 50,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.16),
-                          blurRadius: 14,
-                          offset: const Offset(0, 4))
-                    ],
-                  ),
-                  child: _gpsLoading
-                      ? const Center(
-                          child: SizedBox(
-                            width: 22, height: 22,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2.5,
-                                color: Color(0xFF6366F1)),
-                          ),
-                        )
-                      : const Icon(Icons.my_location_rounded,
-                          color: Color(0xFF6366F1), size: 24),
-                ),
-              ),
-            ),
-
-            // ── Alt onay paneli ─────────────────────────────────────────────
-            Positioned(
-              bottom: 0, left: 0, right: 0,
-              child: Container(
-                padding: EdgeInsets.fromLTRB(20, 18, 20, bottomPad + 20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(28)),
-                  boxShadow: [
-                    BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.12),
-                        blurRadius: 24,
-                        offset: const Offset(0, -4))
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // İpucu
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(10),
-                        border:
-                            Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: const [
-                          Icon(Icons.open_with_rounded,
-                              size: 14, color: _kSlate),
-                          SizedBox(width: 7),
-                          Text('Haritayı sürükle, pini konuma getir',
-                              style: TextStyle(
-                                  fontSize: 12, color: _kSlate)),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-
-                    // Koordinat göstergesi
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.gps_fixed_rounded,
-                            size: 13, color: Color(0xFF6366F1)),
-                        const SizedBox(width: 6),
-                        Text(
-                          '${_center.latitude.toStringAsFixed(5)}°N, '
-                          '${_center.longitude.toStringAsFixed(5)}°E',
-                          style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: _kNavy),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Onayla butonu
-                    GestureDetector(
-                      onTap: _confirm,
-                      child: Container(
-                        height: 54,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                              colors: _gradient,
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight),
-                          borderRadius: BorderRadius.circular(16),
-                          boxShadow: [
-                            BoxShadow(
-                                color: _gradient.first.withValues(alpha: 0.42),
-                                blurRadius: 18,
-                                offset: const Offset(0, 7)),
-                          ],
-                        ),
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.check_circle_rounded,
-                                color: Colors.white, size: 20),
-                            SizedBox(width: 10),
-                            Text('Bu Konumu Seç',
-                                style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            _altPanel(gecis),
           ],
         ),
       ),
     );
   }
-}
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  Nominatim arama sonucu
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _Place {
-  final String label;
-  final double lat;
-  final double lng;
-  const _Place({required this.label, required this.lat, required this.lng});
-}
-
-class _PinTailPainter extends CustomPainter {
-  const _PinTailPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = color;
-    final path = ui.Path()
-      ..moveTo(0, 0)
-      ..lineTo(size.width, 0)
-      ..lineTo(size.width / 2, size.height)
-      ..close();
-    canvas.drawPath(path, paint);
+  Widget _ustCubuk() {
+    final sonucVar = _yerler.isNotEmpty || _aramaNotu != null;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        12,
+        MediaQuery.paddingOf(context).top + 10,
+        12,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              HaritaDugmesi(
+                ikon: Icons.arrow_back_ios_new_rounded,
+                ipucu: 'Geri',
+                onTap: () => Navigator.pop(context),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: _aramaKutusu()),
+            ],
+          ),
+          if (sonucVar) ...[
+            const SizedBox(height: 8),
+            _Kabarik(
+              child: _aramaNotu != null
+                  ? Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        _aramaNotu!,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.45,
+                          color: context.kcSub,
+                        ),
+                      ),
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final (i, yer) in _yerler.indexed) ...[
+                          if (i > 0) Divider(height: 1, color: context.kcBord),
+                          _YerSatiri(yer: yer, onTap: () => _yeriSec(yer)),
+                        ],
+                      ],
+                    ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
+  Widget _aramaKutusu() => _Kabarik(
+    child: TextField(
+      controller: _arama,
+      focusNode: _aramaOdagi,
+      textInputAction: TextInputAction.search,
+      onSubmitted: (_) => unawaited(_ara()),
+      onChanged: (_) {
+        if (_yerler.isNotEmpty || _aramaNotu != null || _araniyor) {
+          _aramayiTemizle();
+        }
+      },
+      style: TextStyle(fontSize: 14.5, color: context.kcText),
+      decoration: InputDecoration(
+        filled: false,
+        hintText: 'Yer ara (ör. ETÜ Kütüphane)',
+        hintStyle: TextStyle(fontSize: 14, color: context.kcMuted),
+        prefixIcon: Icon(
+          Icons.search_rounded,
+          size: 21,
+          color: context.kcMuted,
+        ),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        contentPadding: const EdgeInsets.symmetric(vertical: 14),
+        suffixIcon: ValueListenableBuilder(
+          valueListenable: _arama,
+          builder: (context, deger, _) {
+            if (_araniyor) {
+              return Padding(
+                padding: const EdgeInsets.all(15),
+                child: SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: context.kcVurgu,
+                  ),
+                ),
+              );
+            }
+            if (deger.text.isEmpty) return const SizedBox.shrink();
+            return IconButton(
+              tooltip: 'Aramayı temizle',
+              icon: Icon(Icons.close_rounded, size: 19, color: context.kcSub),
+              onPressed: () {
+                _arama.clear();
+                _aramayiTemizle();
+              },
+            );
+          },
+        ),
+      ),
+    ),
+  );
+
+  Widget _altPanel(List<Color> gecis) => ColoredBox(
+    color: context.kcSurf,
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        20,
+        MediaQuery.paddingOf(context).bottom + 18,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Haritayı sürükle, iğneyi yerin üstüne getir',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: context.kcText,
+            ),
+          ),
+          const SizedBox(height: 3),
+          ValueListenableBuilder(
+            valueListenable: _merkez,
+            builder: (context, yer, _) => Text(
+              '${yer.latitude.toStringAsFixed(5)}, '
+              '${yer.longitude.toStringAsFixed(5)}',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: context.kcSub,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          HaritaAnaDugmesi(
+            ikon: Icons.check_circle_rounded,
+            etiket: 'Bu Konumu Seç',
+            gecis: gecis,
+            onTap: _onayla,
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Alt panelin haritaya taşan yuvarlak üst kenarı.
+class _PanelKenari extends StatelessWidget {
+  const _PanelKenari();
+
   @override
-  bool shouldRepaint(_PinTailPainter old) => old.color != color;
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.bottomCenter,
+    child: Container(
+      height: 24,
+      decoration: BoxDecoration(
+        color: context.kcSurf,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+    ),
+  );
+}
+
+/// Haritanın üstünde duran beyaz (koyu temada koyu gri) yüzey.
+class _Kabarik extends StatelessWidget {
+  const _Kabarik({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: context.kcSurf,
+    elevation: context.isDark ? 0 : 4,
+    shadowColor: const Color(0x551E1B4B),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: context.isDark
+          ? BorderSide(color: context.kcBord)
+          : BorderSide.none,
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+}
+
+class _YerSatiri extends StatelessWidget {
+  const _YerSatiri({required this.yer, required this.onTap});
+  final _Yer yer;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Row(
+        children: [
+          Icon(Icons.place_rounded, size: 18, color: context.kcVurgu),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  yer.ad,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: context.kcText,
+                  ),
+                ),
+                if (yer.ayrinti.isNotEmpty)
+                  Text(
+                    yer.ayrinti,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: context.kcSub),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _Yer {
+  const _Yer(this.ad, this.ayrinti, this.konum);
+
+  final String ad;
+  final String ayrinti;
+  final LatLng konum;
+
+  static List<_Yer> listeden(Object? ham) => [
+    if (ham is List)
+      for (final e in ham)
+        if (e is Map) ?_oku(e),
+  ];
+
+  static _Yer? _oku(Map<Object?, Object?> m) {
+    final enlem = double.tryParse('${m['lat']}');
+    final boylam = double.tryParse('${m['lon']}');
+    final parcalar = '${m['display_name'] ?? ''}'
+        .split(',')
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (enlem == null || boylam == null || parcalar.isEmpty) return null;
+    return _Yer(
+      parcalar.first,
+      parcalar.skip(1).take(2).join(', '),
+      LatLng(enlem, boylam),
+    );
+  }
 }

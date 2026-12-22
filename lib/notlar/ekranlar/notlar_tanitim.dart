@@ -155,7 +155,7 @@ class _TanitimEkraniState extends State<_TanitimEkrani> {
                           flex: 11,
                           child: Container(
                             width: double.infinity,
-                            padding: EdgeInsets.only(top: ust + 48),
+                            padding: EdgeInsets.fromLTRB(20, ust + 48, 20, 16),
                             decoration: const BoxDecoration(
                               gradient: LinearGradient(
                                 colors: [
@@ -170,13 +170,19 @@ class _TanitimEkraniState extends State<_TanitimEkrani> {
                                 bottom: Radius.circular(36),
                               ),
                             ),
-                            child: Center(child: s.cizim),
+                            // Kısa ekranda çizim taşmak yerine küçülür.
+                            child: Center(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: s.cizim,
+                              ),
+                            ),
                           ),
                         ),
                         Expanded(
                           flex: 8,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(28, 32, 28, 0),
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.fromLTRB(28, 30, 28, 8),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -186,9 +192,7 @@ class _TanitimEkraniState extends State<_TanitimEkrani> {
                                     fontSize: 12,
                                     fontWeight: FontWeight.w800,
                                     letterSpacing: 1.4,
-                                    color: context.isDark
-                                        ? const Color(0xFFA5B4FC)
-                                        : AppColors.accent,
+                                    color: context.kcVurgu,
                                   ),
                                 ),
                                 const SizedBox(height: 10),
@@ -456,7 +460,7 @@ class _IkiTur extends StatelessWidget {
         offset: const Offset(0, 18),
         child: _kart(
           Icons.sell_rounded,
-          '₺75',
+          '75 ₺',
           'Önizle, satın al',
           const Color(0xFF8B5CF6),
         ),
@@ -677,8 +681,9 @@ class NotlarRehberiEkrani extends StatelessWidget {
         ),
         (
           'Aradığım not yoksa?',
-          'Notlar sayfasındaki "Not isteği" kartından istek açabilirsin. '
-              'Notu olan biri isteğini karşıladığında sana bildirim gelir.',
+          'Notlar sayfasındaki "İstek aç"a dokunup dersi yaz. Notu olan biri '
+              'paylaştığında sana bildirim gelir. "İstekleri gör" ile başkalarının '
+              'aradığı notlara da bakabilirsin.',
         ),
       ],
     ),
@@ -829,7 +834,7 @@ class NotlarRehberiEkrani extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(4, 24, 4, 10),
               child: Row(
                 children: [
-                  Icon(ikon, size: 18, color: AppColors.accent),
+                  Icon(ikon, size: 18, color: context.kcVurgu),
                   const SizedBox(width: 8),
                   Text(
                     baslik,
@@ -874,7 +879,7 @@ class NotlarRehberiEkrani extends StatelessWidget {
                           16,
                         ),
                         expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                        iconColor: AppColors.accent,
+                        iconColor: context.kcVurgu,
                         title: Text(
                           soru,
                           style: TextStyle(

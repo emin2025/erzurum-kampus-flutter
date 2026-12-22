@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:erzurum_kampus/core/dostca_hata.dart';
 import 'package:erzurum_kampus/theme/app_colors.dart';
+import 'package:erzurum_kampus/widgets/durum_gorunumleri.dart';
+import 'package:erzurum_kampus/widgets/esit_yazi.dart';
 import 'package:flutter/material.dart';
 
 import '../bilesenler/not_karti.dart';
@@ -22,17 +23,42 @@ class NotlarimEkrani extends StatefulWidget {
 }
 
 class _NotlarimEkraniState extends State<NotlarimEkrani> {
+  static const _sekmeler = ['Paylaştıklarım', 'Aldıklarım', 'Taleplerim'];
+  static const _sekmeYazisi = TextStyle(
+    fontSize: 13.5,
+    fontWeight: FontWeight.w700,
+  );
+
   final _servis = NotServisi.instance;
-  late final Stream<List<TalepOzeti>> _talepler = _servis.taleplerim();
-  late final Stream<List<DersNotu>> _benimkiler = _servis.uid == null
-      ? Stream.value(const [])
-      : _servis.kullanicininNotlari(_servis.uid!, kaldirilanlarDahil: true);
+  late Stream<List<TalepOzeti>> _talepler;
+  late Stream<List<DersNotu>> _benimkiler;
+
+  @override
+  void initState() {
+    super.initState();
+    _bagla();
+  }
+
+  void _bagla() {
+    final u = _servis.uid;
+    _talepler = _servis.taleplerim();
+    _benimkiler = u == null
+        ? Stream.value(const [])
+        : _servis.kullanicininNotlari(u, kaldirilanlarDahil: true);
+  }
+
+  void _tekrarDene() => setState(_bagla);
 
   void _ac(String notId, [DersNotu? ilk]) => Navigator.push(
     context,
     MaterialPageRoute(
       builder: (_) => NotDetayEkrani(notId: notId, ilk: ilk),
     ),
+  );
+
+  void _paylas() => Navigator.push(
+    context,
+    MaterialPageRoute(builder: (_) => const NotPaylasEkrani()),
   );
 
   @override
@@ -49,22 +75,30 @@ class _NotlarimEkraniState extends State<NotlarimEkrani> {
             'Notlarım',
             style: TextStyle(fontWeight: FontWeight.w800),
           ),
-          bottom: TabBar(
-            labelColor: context.isDark
-                ? const Color(0xFFA5B4FC)
-                : AppColors.accent,
-            unselectedLabelColor: context.kcSub,
-            indicatorColor: AppColors.accent,
-            indicatorWeight: 2.5,
-            labelStyle: const TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
+          actions: [
+            IconButton(
+              tooltip: 'Not paylaş',
+              onPressed: _paylas,
+              icon: Icon(Icons.add_rounded, color: context.kcVurgu, size: 26),
             ),
-            tabs: const [
-              Tab(text: 'Paylaştıklarım'),
-              Tab(text: 'Aldıklarım'),
-              Tab(text: 'Taleplerim'),
-            ],
+            const SizedBox(width: 4),
+          ],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(kTextTabBarHeight),
+            child: EsitYazi(
+              etiketler: _sekmeler,
+              stil: _sekmeYazisi,
+              bosluk: 8,
+              child: TabBar(
+                labelColor: context.kcVurgu,
+                unselectedLabelColor: context.kcSub,
+                indicatorColor: AppColors.accent,
+                indicatorWeight: 2.5,
+                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                labelStyle: _sekmeYazisi,
+                tabs: [for (final s in _sekmeler) _Sekme(s)],
+              ),
+            ),
           ),
         ),
         body: StreamBuilder<List<DersNotu>>(
@@ -81,10 +115,10 @@ class _NotlarimEkraniState extends State<NotlarimEkrani> {
                     talepler
                         ?.where((t) => t.durum == TalepDurumu.onaylandi)
                         .toList(),
-                    bos: const _Bos(
+                    bos: const KampusDurum(
                       ikon: Icons.shopping_bag_outlined,
                       baslik: 'Henüz not almadın',
-                      metin:
+                      mesaj:
                           'Satın aldığın notlar burada durur; satıcı notu kaldırsa bile '
                           'erişimin sürer.',
                     ),
@@ -94,10 +128,10 @@ class _NotlarimEkraniState extends State<NotlarimEkrani> {
                     talepler
                         ?.where((t) => t.durum != TalepDurumu.onaylandi)
                         .toList(),
-                    bos: const _Bos(
+                    bos: const KampusDurum(
                       ikon: Icons.hourglass_empty_rounded,
                       baslik: 'Bekleyen talebin yok',
-                      metin:
+                      mesaj:
                           'Satılık bir notu almak istediğinde talebin burada görünür.',
                     ),
                   ),
@@ -111,35 +145,26 @@ class _NotlarimEkraniState extends State<NotlarimEkrani> {
   }
 
   Widget _paylastiklarim(AsyncSnapshot<List<DersNotu>> s) {
-    if (s.hasError) {
-      return _Bos(
-        ikon: Icons.wifi_off_rounded,
-        baslik: 'Notların yüklenemedi',
-        metin: DostcaHata.metin(s.error!),
-      );
-    }
-    if (!s.hasData) {
-      return const Center(
-        child: CircularProgressIndicator(color: AppColors.accent),
-      );
-    }
-    final notlar = s.data!;
+    final notlar = s.data;
+    if (notlar == null) return _bekleyen(s, 'Notların yüklenemedi');
     if (notlar.isEmpty) {
-      return _Bos(
-        ikon: Icons.upload_file_rounded,
-        baslik: 'Henüz not paylaşmadın',
-        metin: 'Elindeki notları paylaş; ücretsiz ya da satılık, sen seç.',
-        dugme: 'Not paylaş',
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const NotPaylasEkrani()),
+      return KampusDurumSayfasi(
+        child: KampusDurum(
+          ikon: Icons.upload_file_rounded,
+          baslik: 'Henüz not paylaşmadın',
+          mesaj: 'Elindeki notları paylaş; ücretsiz ya da satılık, sen seç.',
+          aksiyonEtiketi: 'Not paylaş',
+          aksiyonIkonu: Icons.add_rounded,
+          aksiyon: _paylas,
         ),
       );
     }
     return ListView.builder(
+      key: const PageStorageKey('paylastiklarim'),
       padding: const EdgeInsets.only(top: 10, bottom: 32),
       itemCount: notlar.length,
       itemBuilder: (_, i) => NotKarti(
+        key: ValueKey(notlar[i].id),
         not: notlar[i],
         benimUid: _servis.uid,
         sahipGorunumu: true,
@@ -153,19 +178,8 @@ class _NotlarimEkraniState extends State<NotlarimEkrani> {
     List<TalepOzeti>? liste, {
     required Widget bos,
   }) {
-    if (s.hasError) {
-      return _Bos(
-        ikon: Icons.wifi_off_rounded,
-        baslik: 'Yüklenemedi',
-        metin: DostcaHata.metin(s.error!),
-      );
-    }
-    if (liste == null) {
-      return const Center(
-        child: CircularProgressIndicator(color: AppColors.accent),
-      );
-    }
-    if (liste.isEmpty) return bos;
+    if (liste == null) return _bekleyen(s, 'Taleplerin yüklenemedi');
+    if (liste.isEmpty) return KampusDurumSayfasi(child: bos);
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
       itemCount: liste.length,
@@ -174,6 +188,67 @@ class _NotlarimEkraniState extends State<NotlarimEkrani> {
           _TalepSatiri(ozet: liste[i], onTap: () => _ac(liste[i].notId)),
     );
   }
+
+  /// Veri gelmeden önce: yer tutucular, sorun varsa sebebi ve tekrar dene.
+  Widget _bekleyen(AsyncSnapshot<Object?> s, String hataBasligi) {
+    if (s.hasError) {
+      return KampusDurumSayfasi(
+        child: KampusDurum.hata(
+          hata: s.error,
+          baslik: hataBasligi,
+          tekrar: _tekrarDene,
+        ),
+      );
+    }
+    return const IskeletListesi(
+      satir: _SatirIskeleti(),
+      dolgu: EdgeInsets.only(top: 9),
+    );
+  }
+}
+
+/// Dar ekranda ve büyük yazıda sekme adı kesilmek yerine küçülür.
+class _Sekme extends StatelessWidget {
+  const _Sekme(this.ad);
+  final String ad;
+
+  @override
+  Widget build(BuildContext context) => Tab(
+    child: FittedBox(fit: BoxFit.scaleDown, child: Text(ad, maxLines: 1)),
+  );
+}
+
+class _SatirIskeleti extends StatelessWidget {
+  const _SatirIskeleti();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: context.kcSurf,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: context.kcBord.withValues(alpha: 0.6)),
+    ),
+    child: const Row(
+      children: [
+        IskeletKutu(en: 54, boy: 72, yaricap: 10),
+        SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              IskeletKutu(en: 170, boy: 13),
+              SizedBox(height: 9),
+              IskeletKutu(en: 110, boy: 11),
+              SizedBox(height: 12),
+              IskeletKutu(en: 84, boy: 18, yaricap: 8),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _TalepSatiri extends StatelessWidget {
@@ -197,12 +272,12 @@ class _TalepSatiri extends StatelessWidget {
       ),
       TalepDurumu.reddedildi => (
         'Onaylanmadı',
-        AppColors.error,
-        context.isDark ? const Color(0xFF3A1414) : AppColors.errorSoft,
+        context.kcHata,
+        context.kcHataZemin,
       ),
       _ => (
         'Satıcı bekleniyor',
-        const Color(0xFFB45309),
+        context.isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309),
         context.isDark ? const Color(0xFF3A2A0A) : AppColors.warningSoft,
       ),
     };
@@ -260,7 +335,7 @@ class _TalepSatiri extends StatelessWidget {
                     const SizedBox(height: 3),
                     Text(
                       [
-                        o.ders,
+                        if (o.ders.isNotEmpty) o.ders,
                         if (o.saticiAd.isNotEmpty) o.saticiAd,
                       ].join(' · '),
                       maxLines: 1,
@@ -270,8 +345,20 @@ class _TalepSatiri extends StatelessWidget {
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        NotRozeti(metin: rozet, renk: renk, zemin: zemin),
-                        const Spacer(),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: NotRozeti(
+                                metin: rozet,
+                                renk: renk,
+                                zemin: zemin,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         if (o.fiyat != null)
                           Text(
                             NotBicim.fiyat(o.fiyat),
@@ -294,74 +381,4 @@ class _TalepSatiri extends StatelessWidget {
       ),
     );
   }
-}
-
-class _Bos extends StatelessWidget {
-  const _Bos({
-    required this.ikon,
-    required this.baslik,
-    required this.metin,
-    this.dugme,
-    this.onTap,
-  });
-
-  final IconData ikon;
-  final String baslik;
-  final String metin;
-  final String? dugme;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(36, 24, 36, 60),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 76,
-            height: 76,
-            decoration: BoxDecoration(
-              color: context.isDark
-                  ? const Color(0xFF1E1B4B)
-                  : AppColors.accentSoft,
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Icon(
-              ikon,
-              size: 36,
-              color: context.isDark
-                  ? const Color(0xFFA5B4FC)
-                  : AppColors.accent,
-            ),
-          ),
-          const SizedBox(height: 18),
-          Text(
-            baslik,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              color: context.kcText,
-            ),
-          ),
-          if (metin.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              metin,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, height: 1.5, color: context.kcSub),
-            ),
-          ],
-          if (dugme != null && onTap != null) ...[
-            const SizedBox(height: 20),
-            SizedBox(
-              width: 200,
-              child: NotButonu(etiket: dugme!, onPressed: onTap),
-            ),
-          ],
-        ],
-      ),
-    ),
-  );
 }
